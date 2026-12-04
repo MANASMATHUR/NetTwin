@@ -219,7 +219,7 @@ sequenceDiagram
     Agent-->>API: InvestigationReport (Counterfactual)
     API-->>Op: Show Root Cause + Before/After KPIs
     Op->>API: POST /api/agent/approve (investigation_id, action_id)
-    API->>Sim: Commit Exact Approved Action; Advance 5 Ticks
+    API->>Sim: Commit Exact Approved Action & Advance 5 Ticks
     Sim-->>Op: Sustained Verification Result
 ```
 
