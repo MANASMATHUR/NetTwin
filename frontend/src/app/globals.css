@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f3f1eb;
+  --foreground: #252923;
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+/* NetTwin command-center surfaces */
+.net-map { background: #e9e7df; }
+.maplibregl-ctrl-group {
+  background: #fbfaf7 !important;
+  border: 1px solid #d6d3cb !important;
+  box-shadow: 0 2px 8px #24282020 !important;
+}
+.maplibregl-ctrl-group button { filter: none; }
+.maplibregl-ctrl-attrib { background: #fbfaf7d9 !important; color: #5d625b !important; }
+.maplibregl-ctrl-attrib a { color: #0f766e !important; }
+@media (max-width: 900px) {
+  .right-panel { width: min(21rem, calc(100vw - 2rem)); top: auto; bottom: 1rem; max-height: 44vh; }
+  .left-panel { top: 5.5rem; width: min(18rem, calc(100vw - 2rem)); }
+  .command-bar { left: 1rem; right: 1rem; transform: none; justify-content: center; flex-wrap: wrap; }
+}
+@media (max-width: 560px) {
+  .left-panel { display: none; }
+  .command-bar { top: .65rem; gap: .4rem; padding: .55rem; }
+  .command-bar select { max-width: 9rem; }
+  .telemetry-bar { bottom: auto; top: 5.4rem; left: .75rem; gap: .55rem; padding: .55rem .7rem; }
+  .telemetry-bar [data-divider] { display: none; }
+  .right-panel { left: .75rem; right: .75rem; bottom: .75rem; width: auto; max-height: 40vh; }
+}
