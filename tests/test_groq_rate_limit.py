@@ -39,7 +39,7 @@ def test_batched_telemetry_and_429_retry_with_retry_after(monkeypatch):
         _mock_resp(tool_calls=[{"id": "5", "type": "function", "function": {"name": "verify_recovery", "arguments": "{}"}}]),
         _mock_resp(tool_calls=None, content="Completed."),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq), patch("app.agent.time.sleep"):
+    with patch("nettwin.agent.httpx.post", side_effect=seq), patch("nettwin.agent.time.sleep"):
         rep = agent.investigate(commit_fix=True)
 
     assert rep.execution_status == ExecutionStatus.COMPLETED
@@ -58,7 +58,7 @@ def test_daily_quota_exhaustion_does_not_retry(monkeypatch):
         headers={"x-ratelimit-remaining-requests": "0"},
         body={"error": {"type": "requests", "code": "rate_limit_exceeded", "message": "Rate limit reached for requests per day (RPD)"}},
     )
-    with patch("app.agent.httpx.post", return_value=daily_429) as mock_post:
+    with patch("nettwin.agent.httpx.post", return_value=daily_429) as mock_post:
         rep = agent.investigate()
 
     assert mock_post.call_count == 1
@@ -80,7 +80,7 @@ def test_pause_and_resume_without_duplicate_remediation(monkeypatch):
         _mock_resp(status_code=429, headers={}, body={"error": {"message": "Too many requests"}}),
         _mock_resp(status_code=429, headers={}, body={"error": {"message": "Too many requests"}}),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq1), patch("app.agent.time.sleep"):
+    with patch("nettwin.agent.httpx.post", side_effect=seq1), patch("nettwin.agent.time.sleep"):
         paused = agent.investigate(commit_fix=False)
 
     assert paused.execution_status == ExecutionStatus.PAUSED_RATE_LIMITED
@@ -93,7 +93,7 @@ def test_pause_and_resume_without_duplicate_remediation(monkeypatch):
         _mock_resp(tool_calls=[{"id": "3", "type": "function", "function": {"name": "verify_recovery", "arguments": "{}"}}]),
         _mock_resp(tool_calls=None, content="Resumed and verified."),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq2):
+    with patch("nettwin.agent.httpx.post", side_effect=seq2):
         resumed = agent.investigate(commit_fix=False, resume_report=paused)
 
     assert resumed.execution_status == ExecutionStatus.COMPLETED
@@ -111,7 +111,7 @@ def test_verify_recovery_exits_cleanly_without_extra_groq_call(monkeypatch):
         _mock_resp(tool_calls=[{"id": "1", "type": "function", "function": {"name": "simulate_remediation", "arguments": json.dumps({"action_type": "reroute_backup_link", "target_id": "LNK-CORE-01-AGG-01"})}}]),
         _mock_resp(tool_calls=[{"id": "2", "type": "function", "function": {"name": "verify_recovery", "arguments": "{}"}}]),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq) as mock_post:
+    with patch("nettwin.agent.httpx.post", side_effect=seq) as mock_post:
         rep = agent.investigate(commit_fix=True)
 
     assert mock_post.call_count == 2
@@ -129,7 +129,7 @@ def test_failed_verification_cannot_produce_resolved(monkeypatch):
         _mock_resp(tool_calls=[{"id": "1", "type": "function", "function": {"name": "simulate_remediation", "arguments": json.dumps({"action_type": "throttle_non_critical", "target_id": "LNK-CORE-01-AGG-01"})}}]),
         _mock_resp(tool_calls=[{"id": "2", "type": "function", "function": {"name": "verify_recovery", "arguments": "{}"}}]),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq):
+    with patch("nettwin.agent.httpx.post", side_effect=seq):
         rep = agent.investigate(commit_fix=False)
 
     assert rep.verification is not None

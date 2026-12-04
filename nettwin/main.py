@@ -3,12 +3,15 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 import zlib
+from collections import defaultdict, deque
 from threading import RLock
 from functools import wraps
 from typing import Any, Callable
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
@@ -57,6 +60,61 @@ class ApproveRequest(BaseModel):
 
 pending_approvals: dict[str, InvestigationReport] = {}
 state_lock = RLock()
+
+_RATE_LOCK = RLock()
+_IP_MUTATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+_IP_INVESTIGATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+_GLOBAL_INVESTIGATE_BUCKET: deque[float] = deque()
+
+_MAX_POST_BYTES = 16_384
+_MUTATE_PER_MIN = int(os.getenv("RATE_LIMIT_MUTATE_PER_MIN", "30"))
+_INVESTIGATE_PER_MIN = int(os.getenv("RATE_LIMIT_INVESTIGATE_PER_MIN", "6"))
+_GLOBAL_INVESTIGATE_PER_HOUR = int(os.getenv("MAX_INVESTIGATIONS_PER_HOUR", "120"))
+
+
+def _prune_and_check(bucket: deque[float], now: float, window_s: float, limit: int) -> bool:
+    while bucket and now - bucket[0] > window_s:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        return False
+    bucket.append(now)
+    return True
+
+
+@app.middleware("http")
+async def demo_rate_limit_and_size_guard(request: Request, call_next: Callable[..., Any]) -> Any:
+    if request.method == "POST":
+        content_len = request.headers.get("content-length")
+        if content_len and content_len.isdigit() and int(content_len) > _MAX_POST_BYTES:
+            return JSONResponse(status_code=413, content={"detail": "Payload too large"})
+
+        client_ip = (
+            request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (request.client.host if request.client else "unknown")
+        )
+        now = time.monotonic()
+        path = request.url.path
+        with _RATE_LOCK:
+            if not _prune_and_check(_IP_MUTATE_BUCKETS[client_ip], now, 60.0, _MUTATE_PER_MIN):
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": "60"},
+                    content={"detail": "Rate limit exceeded for mutating requests. Retry in 60s."},
+                )
+            if path == "/api/agent/investigate":
+                if not _prune_and_check(_IP_INVESTIGATE_BUCKETS[client_ip], now, 60.0, _INVESTIGATE_PER_MIN):
+                    return JSONResponse(
+                        status_code=429,
+                        headers={"Retry-After": "60"},
+                        content={"detail": "Investigation rate limit exceeded. Retry in 60s."},
+                    )
+                if not _prune_and_check(_GLOBAL_INVESTIGATE_BUCKET, now, 3600.0, _GLOBAL_INVESTIGATE_PER_HOUR):
+                    return JSONResponse(
+                        status_code=429,
+                        headers={"Retry-After": "300"},
+                        content={"detail": "Hourly demo investigation quota reached."},
+                    )
+    return await call_next(request)
 
 _SESSION_COOKIE = "nettwin_session"
 

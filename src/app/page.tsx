@@ -208,8 +208,8 @@ export default function LandingPage() {
             <div className="text-2xl font-mono font-bold text-white mt-1">100.0%</div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-5">
-            <div className="text-xs text-slate-400">Alarm Compression</div>
-            <div className="text-2xl font-mono font-bold text-white mt-1">5.58×</div>
+            <div className="text-xs text-slate-400">Mean Active Anomalies</div>
+            <div className="text-2xl font-mono font-bold text-white mt-1">5.58</div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-5">
             <div className="text-xs text-slate-400">Fix Verification Rate</div>

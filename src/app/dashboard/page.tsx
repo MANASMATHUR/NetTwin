@@ -115,12 +115,46 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
-    fetchTopology();
-  }, [fetchTopology]);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/topology`);
+        if (!res.ok) throw new Error("Failed to fetch topology");
+        const data = await res.json();
+        if (!cancelled) {
+          setNodes(data.nodes);
+          setLinks(data.links);
+          setError(null);
+        }
+      } catch {
+        if (!cancelled) setError("Backend API unreachable at " + API_BASE);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
-    if (selectedNodeId) fetchNodeKpis(selectedNodeId);
-  }, [selectedNodeId, fetchNodeKpis]);
+    if (!selectedNodeId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/kpis/${selectedNodeId}?window=36`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) {
+          setKpiSeries(data.records);
+          setBaselineLat(data.baselines?.latency_ms ?? null);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedNodeId]);
 
   const injectSelectedFault = async () => {
     setLoading(true);
@@ -400,7 +434,7 @@ export default function DashboardPage() {
                     {report.hypothesis.root_cause_id}
                   </span>
                   <span className="font-mono text-[11px]">
-                    {(report.hypothesis.confidence * 100).toFixed(0)}% • {report.alarm_compression_ratio}x
+                    {(report.hypothesis.confidence * 100).toFixed(0)}% • {report.active_anomaly_count} anomalies
                   </span>
                 </div>
                 <ul className="text-[11px] text-slate-700 list-disc pl-4 space-y-0.5">

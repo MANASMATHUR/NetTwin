@@ -47,7 +47,7 @@ def test_groq_successful_sequential_tool_calling_and_verification(monkeypatch):
         _mock_groq_response(tool_calls=[{"id": "tc4", "type": "function", "function": {"name": "verify_recovery", "arguments": "{}"}}]),
         _mock_groq_response(tool_calls=None, content="Root cause isolated and verified."),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq):
+    with patch("nettwin.agent.httpx.post", side_effect=seq):
         report = agent.investigate(commit_fix=True)
 
     assert report.mode == "GROQ_LLM"
@@ -69,7 +69,7 @@ def test_groq_invalid_tool_name_and_malformed_json(monkeypatch):
         _mock_groq_response(tool_calls=[{"id": "tc2", "type": "function", "function": {"name": "inspect_network_topology", "arguments": "{bad_json"}}]),
         _mock_groq_response(tool_calls=None, content="Escalating."),
     ]
-    with patch("app.agent.httpx.post", side_effect=seq):
+    with patch("nettwin.agent.httpx.post", side_effect=seq):
         report = agent.investigate(commit_fix=False)
 
     assert report.tool_calls[0].result_summary.startswith("Unknown tool")
@@ -82,7 +82,7 @@ def test_groq_timeout(monkeypatch):
     sim = TelecomSimulator(seed=42, days=3)
     agent = NetTwinAgent(sim, ContextualAnalytics(sim))
 
-    with patch("app.agent.httpx.post", side_effect=httpx.TimeoutException("timeout")):
+    with patch("nettwin.agent.httpx.post", side_effect=httpx.TimeoutException("timeout")):
         report = agent.investigate()
 
     assert report.state == AgentState.ESCALATED
@@ -96,13 +96,13 @@ def test_groq_malformed_response_envelopes_fail_closed(monkeypatch):
 
     invalid_json = MagicMock(status_code=200)
     invalid_json.json.side_effect = ValueError("bad json")
-    with patch("app.agent.httpx.post", return_value=invalid_json):
+    with patch("nettwin.agent.httpx.post", return_value=invalid_json):
         bad_json_report = agent.investigate()
     assert bad_json_report.execution_status == ExecutionStatus.PROVIDER_ERROR
     assert any("invalid JSON" in error for error in bad_json_report.errors)
 
     malformed_tool_call = _mock_groq_response(tool_calls=[{"id": "tc1", "type": "function"}])
-    with patch("app.agent.httpx.post", return_value=malformed_tool_call):
+    with patch("nettwin.agent.httpx.post", return_value=malformed_tool_call):
         bad_tool_report = agent.investigate()
     assert bad_tool_report.execution_status == ExecutionStatus.PROVIDER_ERROR
     assert any("malformed tool call" in error for error in bad_tool_report.errors)
@@ -113,7 +113,7 @@ def test_groq_rate_limit_429(monkeypatch):
     sim = TelecomSimulator(seed=42, days=3)
     agent = NetTwinAgent(sim, ContextualAnalytics(sim))
 
-    with patch("app.agent.httpx.post", return_value=_mock_groq_response(status_code=429, content="rate limit")), patch("app.agent.time.sleep"):
+    with patch("nettwin.agent.httpx.post", return_value=_mock_groq_response(status_code=429, content="rate limit")), patch("nettwin.agent.time.sleep"):
         report = agent.investigate()
 
     assert report.execution_status == ExecutionStatus.PAUSED_RATE_LIMITED
@@ -131,7 +131,7 @@ def test_groq_max_iterations_and_failed_remediation(monkeypatch):
     loop_resp = _mock_groq_response(
         tool_calls=[{"id": "tc1", "type": "function", "function": {"name": "simulate_remediation", "arguments": json.dumps({"action_type": "throttle_non_critical", "target_id": "LNK-CORE-01-AGG-01"})}}]
     )
-    with patch("app.agent.httpx.post", return_value=loop_resp):
+    with patch("nettwin.agent.httpx.post", return_value=loop_resp):
         report = agent.investigate(commit_fix=False)
 
     assert any("max_iterations" in e for e in report.errors)
