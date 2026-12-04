@@ -466,7 +466,7 @@ export default function DashboardPage() {
                     <span className="text-emerald-600 font-bold">{report.verification.after_avg_loss_pct}%</span>
                   </div>
                 </div>
-                {anomalousCount > 0 && (
+                {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (
                   <button
                     onClick={() => runInvestigation(true)}
                     disabled={loading}

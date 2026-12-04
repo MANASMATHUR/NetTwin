@@ -164,6 +164,8 @@ def _restore_session_state(cookie_val: str) -> None:
         )
     for act in data.get("actions", []):
         sim.apply_remediation(act["action_type"], act["target_id"], commit=True)
+        for _ in range(5):
+            sim.advance()
     if data.get("pending"):
         rep = InvestigationReport.model_validate(data["pending"])
         pending_approvals[rep.investigation_id] = rep
