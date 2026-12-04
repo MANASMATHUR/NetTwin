@@ -1,7 +1,7 @@
-from app.agent import NetTwinAgent
-from app.analytics import ContextualAnalytics
-from app.models import AgentState, FaultType
-from app.simulator import TelecomSimulator
+from nettwin.agent import NetTwinAgent
+from nettwin.analytics import ContextualAnalytics
+from nettwin.models import AgentState, FaultType
+from nettwin.simulator import TelecomSimulator
 
 
 def test_simulator_topology_and_baselines():

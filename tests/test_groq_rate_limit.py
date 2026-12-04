@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-from app.agent import NetTwinAgent
-from app.analytics import ContextualAnalytics
-from app.models import ExecutionStatus, FaultType, IncidentDisposition
-from app.simulator import TelecomSimulator
+from nettwin.agent import NetTwinAgent
+from nettwin.analytics import ContextualAnalytics
+from nettwin.models import ExecutionStatus, FaultType, IncidentDisposition
+from nettwin.simulator import TelecomSimulator
 
 
 def _mock_resp(status_code=200, tool_calls=None, content="Done", headers=None, body=None):

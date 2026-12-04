@@ -1,11 +1,11 @@
 import pytest
 from fastapi import HTTPException
 
-from app import main
-from app.agent import NetTwinAgent
-from app.analytics import ContextualAnalytics
-from app.models import FaultType
-from app.simulator import TelecomSimulator
+from nettwin import main
+from nettwin.agent import NetTwinAgent
+from nettwin.analytics import ContextualAnalytics
+from nettwin.models import FaultType
+from nettwin.simulator import TelecomSimulator
 
 
 def _setup(monkeypatch):

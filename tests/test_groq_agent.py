@@ -4,10 +4,10 @@ import json
 from unittest.mock import MagicMock, patch
 import httpx
 
-from app.agent import NetTwinAgent
-from app.analytics import ContextualAnalytics
-from app.models import AgentState, ExecutionStatus, FaultType, IncidentDisposition
-from app.simulator import TelecomSimulator
+from nettwin.agent import NetTwinAgent
+from nettwin.analytics import ContextualAnalytics
+from nettwin.models import AgentState, ExecutionStatus, FaultType, IncidentDisposition
+from nettwin.simulator import TelecomSimulator
 
 
 def _mock_groq_response(tool_calls=None, content="Done", status_code=200):
