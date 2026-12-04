@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import base64
+import json
 import os
+import zlib
 from threading import RLock
 from functools import wraps
 from typing import Any, Callable
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
@@ -54,6 +57,84 @@ class ApproveRequest(BaseModel):
 
 pending_approvals: dict[str, InvestigationReport] = {}
 state_lock = RLock()
+
+_SESSION_COOKIE = "nettwin_session"
+
+
+def _encode_session_state() -> str | None:
+    payload: dict[str, Any] = {
+        "faults": [
+            {
+                "fault_type": f.fault_type.value,
+                "target_id": f.target_id,
+                "severity": f.severity,
+                "start_tick": f.start_tick,
+                "duration_ticks": (f.end_tick - f.start_tick) if f.end_tick is not None else 12,
+            }
+            for f in sim.active_faults
+        ],
+        "actions": [
+            {"target_id": tid, "action_type": atype}
+            for tid, atype in sim.committed_actions.items()
+        ],
+    }
+    if pending_approvals:
+        rep = next(iter(pending_approvals.values())).model_copy(deep=True)
+        # Keep cookie compact (<4 KB) by trimming verbose tool_calls in the session snapshot.
+        rep.tool_calls = []
+        payload["pending"] = rep.model_dump()
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(zlib.compress(raw, level=9)).decode("ascii")
+    return encoded if len(encoded) <= 3800 else None
+
+
+def _restore_session_state(cookie_val: str) -> None:
+    try:
+        raw = zlib.decompress(base64.urlsafe_b64decode(cookie_val.encode("ascii")))
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return
+    sim.reset_faults()
+    pending_approvals.clear()
+    for f in data.get("faults", []):
+        sim.inject_fault(
+            fault_type=FaultType(f["fault_type"]),
+            target_id=f["target_id"],
+            severity=float(f["severity"]),
+            start_tick=f.get("start_tick"),
+            duration_ticks=int(f.get("duration_ticks", 12)),
+        )
+    for act in data.get("actions", []):
+        sim.apply_remediation(act["action_type"], act["target_id"], commit=True)
+    if data.get("pending"):
+        rep = InvestigationReport.model_validate(data["pending"])
+        pending_approvals[rep.investigation_id] = rep
+
+
+@app.middleware("http")
+async def vercel_session_sync(request: Request, call_next: Callable[..., Any]) -> Any:
+    if not os.getenv("VERCEL"):
+        return await call_next(request)
+    cookie_val = request.cookies.get(_SESSION_COOKIE)
+    with state_lock:
+        if cookie_val:
+            _restore_session_state(cookie_val)
+        else:
+            sim.reset_faults()
+            pending_approvals.clear()
+    response = await call_next(request)
+    if request.method == "POST":
+        with state_lock:
+            encoded = _encode_session_state()
+        if encoded:
+            response.set_cookie(
+                key=_SESSION_COOKIE,
+                value=encoded,
+                httponly=True,
+                samesite="lax",
+                path="/api",
+            )
+    return response
 
 
 def synchronized(handler: Callable[..., Any]) -> Callable[..., Any]:

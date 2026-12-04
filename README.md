@@ -52,7 +52,7 @@ NetTwin AI separates **LLM reasoning** from **deterministic execution and verifi
 
 1. **Deterministic Causal Simulation:** Generates a 48-node hierarchical telecom network with coupled KPIs and 1-tick upstream-to-downstream fault propagation.
 2. **Contextual KPI Profiling:** Computes per-node, per-hour-of-day, weekday/weekend rolling baselines and Z-scores.
-3. **Topology-Aware RCA:** Traverses the `NetworkX` dependency graph to separate a single upstream root cause from downstream symptoms.
+3. **Topology-Aware RCA:** Walks active parent/link relationships and correlates downstream anomaly counts to propose an upstream cause.
 4. **Groq Function-Calling Agent:** Dynamically selects from 7 Pydantic-validated backend tools to gather evidence, form a hypothesis, and test fixes.
 5. **Counterfactual Simulation:** Evaluates candidate remediations (`commit=False`) without mutating live simulator state.
 6. **Human Approval Gate:** Requires explicit operator approval (`commit_fix=True`) before applying the intervention.
@@ -94,7 +94,7 @@ flowchart LR
 | **Frontend (`frontend/`)** | Renders the GIS map, contextual baseline vs. observed latency chart, fault injection controls, and live agent tool-call trace. |
 | **FastAPI (`backend/app/main.py`)** | Exposes `/api/topology`, `/api/kpis/{node_id}`, `/api/anomalies`, `/api/faults/inject`, `/api/faults/reset`, `/api/agent/investigate`, and `/api/evaluation`. |
 | **Agent (`backend/app/agent.py`)** | Manages the Groq function-calling loop, tool schema validation, token budget (`max_total_tokens_per_investigation=7200`), 429 rate-limit pause/resume, and deterministic fallback. |
-| **Analytics (`backend/app/analytics.py`)** | Computes contextual baselines, Z-score anomalies, and `NetworkX` upstream correlation. |
+| **Analytics (`backend/app/analytics.py`)** | Computes contextual baselines, Z-score anomalies, and rule-based upstream correlation. |
 | **Simulator (`backend/app/simulator.py`)** | Models the 48-node topology, coupled KPIs, fault propagation, and counterfactual remediation. |
 
 ---
@@ -187,7 +187,7 @@ flowchart TD
 flowchart TD
     A["Active Anomalies\n(sorted by Z-score)"] --> C{"Single Tower\nAnomaly?"}
     C -->|Yes| S1["equipment_fault\n(isolated node, no sibling anomalies)"]
-    C -->|No| U["Traverse NetworkX Upstream\nCount Shared AGG Parents"]
+    C -->|No| U["Walk active parent/link relationships\nCount shared AGG parents"]
     U --> K{"AGG PRB Util\n>= 88%?"}
     K -->|Yes| S2["Root Cause: AGG Node\n(backhaul_congestion)"]
     K -->|No| S3["Root Cause: Active Uplink\n(fiber_degradation)"]
@@ -216,12 +216,11 @@ sequenceDiagram
         Sim-->>Tools: Deterministic Output
         Tools-->>Agent: Compact Tool Result
     end
-    Agent->>Sim: Independent verify_recovery()
     Agent-->>API: InvestigationReport (Counterfactual)
     API-->>Op: Show Root Cause + Before/After KPIs
-    Op->>API: POST /api/agent/investigate (commit_fix=true)
-    API->>Sim: Commit Approved Fix & Verify
-    Sim-->>Op: Verified Recovery (RESOLVED)
+    Op->>API: POST /api/agent/approve (investigation_id, action_id)
+    API->>Sim: Commit Exact Approved Action; Advance 5 Ticks
+    Sim-->>Op: Sustained Verification Result
 ```
 
 ---
@@ -253,11 +252,11 @@ stateDiagram-v2
 flowchart TD
     H["Root-Cause Hypothesis"] --> S["simulate_remediation(commit=False)\n(Non-mutating Counterfactual)"]
     S --> C["Compare Predicted\nLatency & Loss Reduction"]
-    C --> G{"Human Approval\n(commit_fix=True)?"}
+    C --> G{"Operator approves exact action ID?"}
     G -->|No| P["Return Prediction Only\n(Live State Unchanged)"]
     G -->|Yes| A["apply_remediation(commit=True)\n(e.g. Switch to Backup Core Link)"]
-    A --> V["verify_recovery()\n(Independent Post-Fix Check)"]
-    V -->|"Latency -15%+ or Loss -40%+"| R["RESOLVED"]
+    A --> V["Advance 5 ticks; sample fresh KPIs"]
+    V -->|"All five pass recovery, throughput, anomaly, and path criteria"| R["RESOLVED"]
     V -->|Insufficient Improvement| E["ESCALATED"]
 ```
 
@@ -290,28 +289,16 @@ flowchart LR
     A --> M["Compare Prediction vs.\nGround-Truth FaultEvent"]
     M --> O["Metrics Output\n(evaluate.py & GET /api/evaluation)"]
     O --> M1["Top-1 RCA Accuracy: 100.0%"]
-    O --> M2["Alarm Compression: 5.58x"]
-    O --> M3["Intervention Verification: 100.0%"]
-    O --> M4["Avg Latency Recovery: 60.0%"]
+    O --> M2["Mean active anomalies: 5.58"]
+    O --> M3["Sustained intervention success: 100.0% (regression check)"]
+    O --> M4["Latency recovery among verified cases: 61.0%"]
 ```
 
 ---
 
-## Live Demonstration (Single Synthetic Scenario)
+## Live Demonstration
 
-> **Note:** The figures below represent **one synthetic demonstration scenario** (`fiber_degradation` injected on `LNK-CORE-01-AGG-01`), not overall benchmark performance or real-world telecom performance.
-
-| Metric | Observed Value |
-| :--- | :--- |
-| **Execution Mode / Model** | `GROQ_LLM` / `openai/gpt-oss-20b` |
-| **Execution Status / Disposition** | `COMPLETED` / `RESOLVED` |
-| **Root Cause Identified** | `LNK-CORE-01-AGG-01` |
-| **Selected Remediation** | `reroute_backup_link` |
-| **Tool Calls Executed** | `5` (`get_active_anomalies` → `inspect_network_topology` → `test_root_cause_hypothesis` → `simulate_remediation` → `verify_recovery`) |
-| **Total Tokens** | `4,730` (`4,468` prompt + `262` completion) |
-| **Avg Latency (Before → After)** | `118.05 ms` → `11.76 ms` (**`90.0%` verified recovery**) |
-| **Avg Packet Loss (Before → After)** | `10.715%` → `0.053%` |
-| **Active Anomalies** | `8` → `0` |
+The UI supports a synthetic fault injection, investigation evidence and tool trace, counterfactual estimate, explicit action approval, and a five-observation recovery result. Do not present a run as resolved unless the API returns `RESOLVED` after all verification criteria pass.
 
 ---
 
@@ -323,12 +310,12 @@ flowchart LR
 | :--- | :--- |
 | **Scenarios Evaluated** | `12` |
 | **Top-1 RCA Accuracy** | `100.0%` |
-| **Intervention Verification Rate** | `100.0%` |
-| **Average Alarm Compression Ratio** | `5.58×` |
-| **Average Latency Recovery** | `60.0%` |
-| **Average Investigation Time** | `346.13 ms` |
+| **Sustained Intervention Success Rate** | `100.0%` (12/12; regression check only) |
+| **Mean Active Anomalies at Investigation** | `5.58` (not an alarm compression ratio) |
+| **Latency Recovery Among Verified Cases** | `61.0%` (12 cases) |
+| **Average Investigation Time** | `694.82 ms` (timing varies by run) |
 
-> **Scope Caveat:** These results are measured on 12 synthetic single-fault scenarios and do not establish general real-world telecom reliability.
+> **Scope Caveat:** These are 12 fixed synthetic single-fault scenarios, and this set was inspected during recovery-rule debugging; the latest rate is a regression check rather than an untouched holdout. The suite does not measure raw-alert compression or establish real-world reliability; simultaneous faults, ambiguous cases, missing telemetry, and broad noise variation remain untested.
 
 Reproduce locally (outputs JSON to stdout; also served at `GET /api/evaluation`):
 
@@ -360,7 +347,7 @@ AI Agent Hackathon/
 │   │   ├── main.py              # FastAPI endpoints
 │   │   ├── models.py            # Pydantic schemas (ExecutionStatus, IncidentDisposition, etc.)
 │   │   ├── simulator.py         # 48-node causal telecom simulator
-│   │   ├── analytics.py         # Contextual baselines, Z-score anomalies, NetworkX RCA
+│   │   ├── analytics.py         # Contextual baselines, Z-score anomaly detection, rule-based RCA
 │   │   └── agent.py             # Groq function-calling agent + deterministic fallback
 │   └── tests/
 │       ├── test_core.py         # Simulator, baseline, and RCA unit tests
@@ -423,17 +410,24 @@ npm install
 
 ### 5. Tests, Evaluation & Production Build
 ```powershell
-# Backend unit & mocked Groq tests (14 tests)
+# Backend unit & mocked Groq tests (23 tests)
 cd backend
+$env:GROQ_API_KEY = ""
 .\.venv\Scripts\python.exe -m pytest -v
 
 # Objective 12-scenario evaluation
 .\.venv\Scripts\python.exe evaluate.py
 
-# Frontend production build
+# Frontend production build (Webpack)
 cd ..\frontend
 npm run build
 ```
+
+### 6. Deployment setup
+
+- **Render backend:** Deploy the repository using the root `render.yaml` Blueprint. The service root is `backend`; set `GROQ_API_KEY` only if the live provider path is intended, and set `CORS_ORIGINS` to the exact HTTPS Vercel origin (no trailing slash). The service uses process-local simulator and approval state; keep one instance and expect state to reset on restart. `/api/health` is the health check.
+- **Vercel frontend:** Import the repository and set the project Root Directory to `frontend`. Use the detected Next.js framework and set `NEXT_PUBLIC_API_URL` to the Render service base URL (for example, `https://<service>.onrender.com`, without a trailing slash). Redeploy after changing this build-time variable.
+- **Public demo limitation:** The API has no user authentication, rate limiting, or persistent state. Anyone who can reach it can inject/reset the synthetic network and consume provider quota if a Groq key is enabled. Keep the demo restricted or add access controls and quotas before using it as a public or production service. Do not connect it to a real network.
 
 ---
 
@@ -444,4 +438,4 @@ npm run build
 - **Small Evaluation Set:** The 12-scenario benchmark validates deterministic RCA and remediation logic on single-fault synthetic cases, not simultaneous multi-fault production environments.
 - **Free-Tier Rate Limits:** Groq's on-demand 8,000 TPM limit can throttle back-to-back investigations if run in rapid succession.
 
-See [THIRD_PARTY_NOTICES.md](file:///C:/Users/manas/Downloads/AI%20Agent%20Hackathon/THIRD_PARTY_NOTICES.md) for full attribution of FastAPI, Pydantic, NetworkX, NumPy, Pandas, SciPy, Next.js, MapLibre GL JS, OpenFreeMap, Lucide React, and the Groq API.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution of FastAPI, Pydantic, NetworkX, NumPy, Pandas, SciPy, Next.js, MapLibre GL JS, OpenFreeMap, Lucide React, and the Groq API.

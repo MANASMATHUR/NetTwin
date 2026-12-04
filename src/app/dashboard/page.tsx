@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Cpu,
   Play,
@@ -12,9 +14,9 @@ import {
   Terminal,
   Zap,
 } from "lucide-react";
-import NetworkMap, { NetLink, NetNode } from "../components/NetworkMap";
+import NetworkMap, { NetLink, NetNode } from "../../components/NetworkMap";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 interface KPIRecord {
   tick: number;
@@ -71,15 +73,12 @@ interface InvestigationReport {
     after_anomaly_count: number;
     recovery_pct: number;
     summary: string;
-    verification_steps: number;
-    secondary_path_max_utilization_pct: number;
-    sampled_metrics: Array<Record<string, number>>;
   } | null;
   tool_calls: AgentToolCall[];
   errors?: string[];
 }
 
-export default function Home() {
+export default function DashboardPage() {
   const [nodes, setNodes] = useState<NetNode[]>([]);
   const [links, setLinks] = useState<NetLink[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string>("TOWER-01");
@@ -98,8 +97,8 @@ export default function Home() {
       setNodes(data.nodes);
       setLinks(data.links);
       setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? `${cause.message} (${API_BASE})` : `Backend API unreachable (${API_BASE})`);
+    } catch {
+      setError("Backend API unreachable at " + API_BASE);
     }
   }, []);
 
@@ -116,14 +115,11 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const task = window.setTimeout(() => { void fetchTopology(); }, 0);
-    return () => window.clearTimeout(task);
+    fetchTopology();
   }, [fetchTopology]);
 
   useEffect(() => {
-    if (!selectedNodeId) return;
-    const task = window.setTimeout(() => { void fetchNodeKpis(selectedNodeId); }, 0);
-    return () => window.clearTimeout(task);
+    if (selectedNodeId) fetchNodeKpis(selectedNodeId);
   }, [selectedNodeId, fetchNodeKpis]);
 
   const injectSelectedFault = async () => {
@@ -136,16 +132,13 @@ export default function Home() {
     };
     const cfg = map[selectedFault] || map.fiber;
     try {
-      const res = await fetch(`${API_BASE}/api/faults/inject`, {
+      await fetch(`${API_BASE}/api/faults/inject`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...cfg, severity: 0.85 }),
       });
-      if (!res.ok) throw new Error(`Fault injection failed (${res.status})`);
       await fetchTopology();
       await fetchNodeKpis(selectedNodeId);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Fault injection failed");
     } finally {
       setLoading(false);
     }
@@ -155,12 +148,9 @@ export default function Home() {
     setLoading(true);
     setReport(null);
     try {
-      const res = await fetch(`${API_BASE}/api/faults/reset`, { method: "POST" });
-      if (!res.ok) throw new Error(`Network reset failed (${res.status})`);
+      await fetch(`${API_BASE}/api/faults/reset`, { method: "POST" });
       await fetchTopology();
       await fetchNodeKpis(selectedNodeId);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Network reset failed");
     } finally {
       setLoading(false);
     }
@@ -170,19 +160,25 @@ export default function Home() {
     setLoading(true);
     try {
       const approval = commitFix ? report?.selected_action : null;
-      if (commitFix && !approval) throw new Error("There is no pending action to approve");
+      if (commitFix && !approval) {
+        throw new Error("There is no pending action to approve");
+      }
       const endpoint = approval ? "approve" : "investigate";
-      const body = approval && report
-        ? { investigation_id: report.investigation_id, action_id: approval.action_id }
-        : { commit_fix: false };
+      const body =
+        approval && report
+          ? { investigation_id: report.investigation_id, action_id: approval.action_id }
+          : { commit_fix: false };
       const res = await fetch(`${API_BASE}/api/agent/${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error(`Investigation failed (${res.status})`);
+      if (!res.ok) {
+        throw new Error(`Investigation failed (${res.status})`);
+      }
       const data: InvestigationReport = await res.json();
       setReport(data);
+      setError(null);
       if (commitFix) {
         await fetchTopology();
         await fetchNodeKpis(selectedNodeId);
@@ -210,9 +206,8 @@ export default function Home() {
     .join(" ");
 
   return (
-    <div className="net-shell relative h-screen w-screen overflow-hidden bg-[#f3f1eb] text-[#252923] font-sans">
-      {/* Full-bleed Interactive GIS Map */}
-      <div className="net-map absolute inset-0 z-0">
+    <div className="relative h-screen w-screen overflow-hidden bg-slate-100 text-slate-900 font-sans">
+      <div className="absolute inset-0 z-0">
         <NetworkMap
           nodes={nodes}
           links={links}
@@ -221,17 +216,20 @@ export default function Home() {
         />
       </div>
 
-      {/* Top-Center Floating Command Pill */}
-      <header className="command-bar absolute top-0 left-0 right-0 z-20 flex items-center gap-3 bg-[#fbfaf7]/95 backdrop-blur border-b border-stone-300/80 shadow-sm px-5 py-3">
-        <div className="flex items-center gap-2 pr-4 border-r border-stone-300 mr-auto">
-          <Activity className="w-4 h-4 text-teal-700" />
-          <span className="text-sm font-semibold tracking-tight text-stone-900">NetTwin AI</span>
-        </div>
+      <header className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-full px-4 py-2">
+        <Link
+          href="/"
+          className="flex items-center gap-1.5 pr-3 border-r border-slate-200 text-slate-600 hover:text-slate-900"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <Activity className="w-4 h-4 text-emerald-600" />
+          <span className="text-xs font-bold tracking-tight text-slate-900">NetTwin AI</span>
+        </Link>
 
         <select
           value={selectedFault}
           onChange={(e) => setSelectedFault(e.target.value)}
-          className="text-xs bg-white border border-stone-300 rounded-md px-3 py-2 font-medium text-stone-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700"
+          className="text-xs bg-slate-100 border border-slate-200 rounded-full px-3 py-1 font-medium text-slate-800 focus:outline-none"
         >
           <option value="fiber">Scenario: Fiber Degradation (LNK-CORE-01-AGG-01)</option>
           <option value="congestion">Scenario: Backhaul Congestion (AGG-03)</option>
@@ -241,7 +239,7 @@ export default function Home() {
         <button
           onClick={injectSelectedFault}
           disabled={loading}
-          className="px-3 py-2 text-xs font-semibold bg-amber-500 text-stone-950 rounded-md hover:bg-amber-400 flex items-center gap-1 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700"
+          className="px-3 py-1 text-xs font-semibold bg-amber-500 text-white rounded-full hover:bg-amber-600 flex items-center gap-1 disabled:opacity-50"
         >
           <Zap className="w-3 h-3" /> Inject
         </button>
@@ -249,7 +247,7 @@ export default function Home() {
         <button
           onClick={() => runInvestigation(false)}
           disabled={loading}
-          className="px-3.5 py-2 text-xs font-semibold bg-stone-800 text-white rounded-md hover:bg-stone-700 flex items-center gap-1.5 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-700"
+          className="px-3.5 py-1 text-xs font-semibold bg-slate-900 text-white rounded-full hover:bg-slate-800 flex items-center gap-1.5 disabled:opacity-50"
         >
           <Play className="w-3 h-3" /> {loading ? "Running..." : "Investigate"}
         </button>
@@ -258,67 +256,66 @@ export default function Home() {
           onClick={resetNetwork}
           disabled={loading}
           title="Reset Network"
-          className="p-2 text-stone-600 hover:text-stone-950 hover:bg-stone-200 rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700"
+          className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-full"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
       </header>
 
       {error && (
-        <div role="alert" className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-red-50 border border-red-300 text-red-900 text-xs px-4 py-2 rounded-md shadow-sm">
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-red-600 text-white text-xs px-4 py-1.5 rounded-full shadow">
           {error}
         </div>
       )}
 
-      {/* Left Floating Inspector Panel */}
-      <aside className="left-panel absolute top-16 left-4 z-10 w-64 bg-[#fbfaf7]/95 backdrop-blur border border-stone-300 shadow-md rounded-md p-3.5 flex flex-col gap-3">
-        <div className="flex items-center justify-between border-b border-stone-300 pb-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+      <aside className="absolute top-20 left-4 z-10 w-72 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg p-3.5 flex flex-col gap-3">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
             Node Inspector
           </span>
-          <span className="text-xs font-mono font-semibold text-teal-800">{selectedNodeId}</span>
+          <span className="text-xs font-mono font-semibold text-slate-900">{selectedNodeId}</span>
         </div>
 
         {selectedNode && (
           <div className="space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-stone-500">Status</span>
+              <span className="text-slate-500">Status</span>
               <span
                 className={`font-mono font-semibold uppercase px-2 py-0.5 rounded-full text-[10px] ${
                   selectedNode.status === "normal"
-                    ? "bg-teal-50 text-teal-800"
-                    : "bg-amber-50 text-amber-900"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-red-100 text-red-800"
                 }`}
               >
                 {selectedNode.status}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-stone-500">Region</span>
-              <span className="font-medium text-stone-800">{selectedNode.region}</span>
+              <span className="text-slate-500">Region</span>
+              <span className="font-medium text-slate-800">{selectedNode.region}</span>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1">
-              <div className="bg-white/80 p-2 border-b border-stone-200">
-                <div className="text-[10px] text-stone-500">Latency</div>
-                <div className="font-mono font-semibold text-stone-900">
+              <div className="bg-slate-50 p-2 rounded border border-slate-100">
+                <div className="text-[10px] text-slate-500">Latency</div>
+                <div className="font-mono font-semibold text-slate-900">
                   {selectedNode.current_kpi.latency_ms} ms
                 </div>
               </div>
-              <div className="bg-white/80 p-2 border-b border-stone-200">
-                <div className="text-[10px] text-stone-500">Packet Loss</div>
-                <div className="font-mono font-semibold text-stone-900">
+              <div className="bg-slate-50 p-2 rounded border border-slate-100">
+                <div className="text-[10px] text-slate-500">Packet Loss</div>
+                <div className="font-mono font-semibold text-slate-900">
                   {selectedNode.current_kpi.packet_loss_pct}%
                 </div>
               </div>
-              <div className="bg-white/80 p-2 border-b border-stone-200">
-                <div className="text-[10px] text-stone-500">PRB Util</div>
-                <div className="font-mono font-semibold text-stone-900">
+              <div className="bg-slate-50 p-2 rounded border border-slate-100">
+                <div className="text-[10px] text-slate-500">PRB Util</div>
+                <div className="font-mono font-semibold text-slate-900">
                   {selectedNode.current_kpi.prb_utilization}%
                 </div>
               </div>
-              <div className="bg-white/80 p-2 border-b border-stone-200">
-                <div className="text-[10px] text-stone-500">SINR</div>
-                <div className="font-mono font-semibold text-stone-900">
+              <div className="bg-slate-50 p-2 rounded border border-slate-100">
+                <div className="text-[10px] text-slate-500">SINR</div>
+                <div className="font-mono font-semibold text-slate-900">
                   {selectedNode.current_kpi.sinr_db} dB
                 </div>
               </div>
@@ -327,70 +324,68 @@ export default function Home() {
         )}
 
         <div>
-          <div className="flex items-center justify-between text-[10px] text-stone-500 mb-1">
+          <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1">
             <span>Latency vs. Contextual Baseline</span>
             {baselineLat && <span className="font-mono">{baselineLat.mean}ms</span>}
           </div>
-          <svg viewBox="0 0 260 70" className="w-full h-16 bg-white border border-stone-200">
+          <svg viewBox="0 0 260 70" className="w-full h-16 bg-slate-50 rounded border border-slate-100">
             {baselineLat && (
               <line
                 x1="0"
                 y1={65 - (baselineLat.mean / maxLat) * 55}
                 x2="260"
                 y2={65 - (baselineLat.mean / maxLat) * 55}
-                stroke="#a8aaa4"
+                stroke="#94a3b8"
                 strokeDasharray="3 3"
                 strokeWidth="1"
               />
             )}
-            {points && <polyline fill="none" stroke="#0f766e" strokeWidth="1.8" points={points} />}
+            {points && <polyline fill="none" stroke="#0f172a" strokeWidth="1.8" points={points} />}
           </svg>
         </div>
       </aside>
 
-      {/* Bottom-Left Floating Telemetry Bar */}
-      <div className="telemetry-bar absolute bottom-4 left-4 z-10 flex items-center gap-4 bg-[#fbfaf7]/95 backdrop-blur border border-stone-300 shadow-md rounded-md px-4 py-2.5 text-xs">
+      <div className="absolute bottom-4 left-4 z-10 flex items-center gap-4 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg px-4 py-2.5 text-xs">
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-stone-500">Active Nodes</div>
-          <div className="font-mono font-bold text-sm text-stone-900">{nodes.length}</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-500">Active Nodes</div>
+          <div className="font-mono font-bold text-sm text-slate-900">{nodes.length}</div>
         </div>
-        <div data-divider className="h-6 w-px bg-stone-300" />
+        <div className="h-6 w-px bg-slate-200" />
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-stone-500">Avg Latency</div>
-          <div className="font-mono font-bold text-sm text-stone-900">{avgLat} ms</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-500">Avg Latency</div>
+          <div className="font-mono font-bold text-sm text-slate-900">{avgLat} ms</div>
         </div>
-        <div data-divider className="h-6 w-px bg-stone-300" />
+        <div className="h-6 w-px bg-slate-200" />
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-stone-500">Anomalies</div>
-          <div className={`font-mono font-bold text-sm ${anomalousCount > 0 ? "text-amber-800" : "text-teal-800"}`}>
+          <div className="text-[10px] uppercase tracking-wider text-slate-500">Anomalies</div>
+          <div className={`font-mono font-bold text-sm ${anomalousCount > 0 ? "text-red-600" : "text-emerald-600"}`}>
             {anomalousCount}
           </div>
         </div>
       </div>
 
-      {/* Right Floating Agent & Counterfactual Panel */}
-      <aside className="right-panel absolute top-16 right-4 bottom-4 z-10 w-80 bg-[#fbfaf7]/95 backdrop-blur border border-stone-300 shadow-md rounded-md p-4 flex flex-col gap-3 overflow-hidden">
-        <div className="flex items-center justify-between border-b border-stone-300 pb-2">
+      <aside className="absolute top-20 right-4 bottom-4 z-10 w-96 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg p-4 flex flex-col gap-3 overflow-hidden">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
           <div className="flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-teal-800" />
-            <span className="text-xs font-semibold uppercase tracking-wider text-stone-900">
+            <Cpu className="w-4 h-4 text-slate-800" />
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
               Agent Investigation
             </span>
           </div>
           {report && (
-              <span className="text-[10px] font-mono text-stone-600">
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-900 text-white">
               {report.disposition || report.state}
             </span>
           )}
         </div>
 
         {!report ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center px-4 text-xs leading-relaxed text-stone-600">
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-4 text-xs text-slate-500">
             <p>Select a fault scenario above, click <strong>Inject</strong>, then click <strong>Investigate</strong> to run the Groq function-calling agent.</p>
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-              <div className="flex items-center justify-between text-[11px] font-mono bg-stone-100 px-2.5 py-1.5 border-y border-stone-200 text-stone-600">
+            <div className="flex items-center justify-between text-[11px] font-mono bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200">
               <span>{report.mode} ({report.model_name})</span>
               {report.token_usage?.total_tokens ? (
                 <span>{report.token_usage.total_tokens} tok</span>
@@ -398,17 +393,17 @@ export default function Home() {
             </div>
 
             {report.hypothesis && (
-              <div className="border-l-2 border-amber-600 bg-amber-50/60 p-2.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-stone-900">
+              <div className="border border-amber-200 bg-amber-50/60 rounded p-2.5 space-y-1">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
                   <span className="flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
                     {report.hypothesis.root_cause_id}
                   </span>
                   <span className="font-mono text-[11px]">
-                    {(report.hypothesis.confidence * 100).toFixed(0)}% • {report.active_anomaly_count} anomalies
+                    {(report.hypothesis.confidence * 100).toFixed(0)}% • {report.alarm_compression_ratio}x
                   </span>
                 </div>
-                <ul className="text-[11px] text-stone-600 list-disc pl-4 space-y-0.5">
+                <ul className="text-[11px] text-slate-700 list-disc pl-4 space-y-0.5">
                   {report.hypothesis.evidence.map((e, i) => (
                     <li key={i}>{e}</li>
                   ))}
@@ -417,36 +412,31 @@ export default function Home() {
             )}
 
             {report.selected_action && report.verification && (
-              <div className={`border-l-2 ${report.verification.verified ? "border-teal-700 bg-teal-50/70" : "border-amber-600 bg-amber-50/70"} p-2.5 space-y-2`}>
-                <div className={`flex items-center justify-between text-xs font-semibold ${report.verification.verified ? "text-teal-900" : "text-amber-950"}`}>
+              <div className="border border-emerald-200 bg-emerald-50/60 rounded p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold text-emerald-900">
                   <span className="flex items-center gap-1">
-                    <ShieldCheck className={`w-3.5 h-3.5 ${report.verification.verified ? "text-teal-700" : "text-amber-700"}`} />
-                    {report.verification.verified ? "Sustained recovery verified" : report.verification.verification_steps > 0 ? "Recovery not verified" : "Counterfactual estimate"}
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    {report.selected_action.action_type}
                   </span>
-                  <span className="font-mono text-[11px] text-stone-700">
-                    {report.verification.recovery_pct}% latency recovery
+                  <span className="font-mono text-[11px] text-emerald-700">
+                    +{report.verification.recovery_pct}% recovery
                   </span>
                 </div>
-                <div className="text-[11px] text-stone-700">Proposed: {report.selected_action.action_type} · {report.selected_action.target_id}</div>
                 <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                  <div className="bg-white p-1.5 border border-stone-200">
+                  <div className="bg-white p-1.5 rounded border border-slate-200">
                     Lat: {report.verification.before_avg_latency_ms} →{" "}
-                    <span className="text-teal-800 font-bold">{report.verification.after_avg_latency_ms}ms</span>
+                    <span className="text-emerald-600 font-bold">{report.verification.after_avg_latency_ms}ms</span>
                   </div>
-                  <div className="bg-white p-1.5 border border-stone-200">
+                  <div className="bg-white p-1.5 rounded border border-slate-200">
                     Loss: {report.verification.before_avg_loss_pct} →{" "}
-                    <span className="text-teal-800 font-bold">{report.verification.after_avg_loss_pct}%</span>
+                    <span className="text-emerald-600 font-bold">{report.verification.after_avg_loss_pct}%</span>
                   </div>
                 </div>
-                <p className="text-[11px] leading-relaxed text-stone-700">{report.verification.summary}</p>
-                {report.verification.verification_steps > 0 && (
-                  <p className="text-[10px] text-stone-500">{report.verification.verification_steps} new observations · peak backup path {report.verification.secondary_path_max_utilization_pct}%</p>
-                )}
-                {!report.verification.verified && report.verification.verification_steps === 0 && anomalousCount > 0 && (
+                {anomalousCount > 0 && (
                   <button
                     onClick={() => runInvestigation(true)}
                     disabled={loading}
-                    className="w-full py-2 text-xs font-semibold bg-teal-800 text-white hover:bg-teal-700 flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800"
+                    className="w-full py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Commit Fix
                   </button>
@@ -455,17 +445,17 @@ export default function Home() {
             )}
 
             <div>
-              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-stone-500 mb-1">
+              <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                 <Terminal className="w-3 h-3" /> Tool Trace ({report.tool_calls.length})
               </div>
-              <div className="border-y border-stone-300 divide-y divide-stone-200 text-[11px] font-mono overflow-hidden">
+              <div className="border border-slate-200 rounded divide-y divide-slate-100 text-[11px] font-mono">
                 {report.tool_calls.map((tc) => (
-                  <div key={tc.step} className="p-2 bg-white/70">
-                    <div className="flex justify-between text-stone-800">
+                  <div key={tc.step} className="p-2 bg-white">
+                    <div className="flex justify-between text-slate-800">
                       <span>{tc.step}. <strong>{tc.tool_name}</strong></span>
-                      <span className="text-stone-500">{tc.duration_ms}ms</span>
+                      <span className="text-slate-400">{tc.duration_ms}ms</span>
                     </div>
-                    <div className="text-stone-600 truncate">{tc.result_summary}</div>
+                    <div className="text-slate-500 truncate">{tc.result_summary}</div>
                   </div>
                 ))}
               </div>

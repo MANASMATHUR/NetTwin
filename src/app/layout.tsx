@@ -17,7 +17,7 @@ export const metadata: Metadata = {
   description: "Investigate network incidents, simulate remediation, and verify recovery.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
       lang="en"
