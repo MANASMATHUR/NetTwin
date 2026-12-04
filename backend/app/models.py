@@ -142,6 +142,10 @@ class VerificationResult(BaseModel):
     after_anomaly_count: int
     recovery_pct: float
     summary: str
+    verification_steps: int = 0
+    sampled_metrics: list[dict[str, float]] = Field(default_factory=list)
+    secondary_path_max_utilization_pct: float = 0.0
+    acceptance_criteria: list[str] = Field(default_factory=list)
 
 
 class AgentToolCall(BaseModel):

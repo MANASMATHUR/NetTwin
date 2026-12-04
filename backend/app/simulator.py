@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import copy
 from datetime import datetime, timedelta, timezone
 from typing import Any
 import networkx as nx
@@ -44,6 +45,9 @@ class TelecomSimulator:
         self.graph = nx.DiGraph()
         self.kpis: dict[str, list[KPIRecord]] = {}  # node_id -> list of KPIRecord by tick
         self.active_faults: list[FaultEvent] = []
+        self.mitigated_fault_ids: set[str] = set()
+        self.committed_actions: dict[str, str] = {}
+        self.link_utilization: dict[str, float] = {}
         self.current_tick: int = self.total_ticks - 1
 
         self._build_topology()
@@ -239,6 +243,8 @@ class TelecomSimulator:
         core_ids = [nid for nid, n in self.nodes.items() if n.node_type == NodeType.CORE]
 
         tower_scale = {tid: float(self.rng.uniform(0.75, 1.05)) for tid in tower_ids}
+        self.tower_scale = tower_scale
+        self.baseline_kpis: dict[str, list[KPIRecord]] = {nid: [] for nid in self.nodes}
 
         for tick in range(self.total_ticks):
             tick_traffic: dict[str, float] = {}
@@ -248,19 +254,25 @@ class TelecomSimulator:
                 noise = float(self.rng.normal(1.0, 0.04))
                 traffic = node.capacity_mbps * df * tower_scale[tid] * noise
                 tick_traffic[tid] = traffic
-                self.kpis[tid].append(self._compute_kpis(node, tick, traffic))
+                record = self._compute_kpis(node, tick, traffic)
+                self.kpis[tid].append(record)
+                self.baseline_kpis[tid].append(record)
 
             for aid in agg_ids:
                 children = [tid for tid in tower_ids if self.nodes[tid].parent_id == aid]
                 agg_traffic = sum(tick_traffic[c] for c in children)
                 tick_traffic[aid] = agg_traffic
-                self.kpis[aid].append(self._compute_kpis(self.nodes[aid], tick, agg_traffic))
+                record = self._compute_kpis(self.nodes[aid], tick, agg_traffic)
+                self.kpis[aid].append(record)
+                self.baseline_kpis[aid].append(record)
 
             for cid in core_ids:
-                children = [aid for aid in agg_ids if self.nodes[aid].parent_id == cid]
+                children = [aid for aid in agg_ids if self.get_active_parent(aid) == cid]
                 core_traffic = sum(tick_traffic[c] for c in children)
                 tick_traffic[cid] = core_traffic
-                self.kpis[cid].append(self._compute_kpis(self.nodes[cid], tick, core_traffic))
+                record = self._compute_kpis(self.nodes[cid], tick, core_traffic)
+                self.kpis[cid].append(record)
+                self.baseline_kpis[cid].append(record)
 
     def get_active_parent(self, node_id: str) -> str | None:
         node = self.nodes.get(node_id)
@@ -307,7 +319,7 @@ class TelecomSimulator:
     ) -> FaultEvent:
         if start_tick is None:
             start_tick = max(0, self.current_tick - 6)
-        end_tick = min(self.total_ticks - 1, start_tick + duration_ticks)
+        end_tick = start_tick + duration_ticks
 
         target_kind = "link" if target_id in self.links else "node"
         affected = self.get_downstream_nodes(target_id, target_kind)
@@ -331,7 +343,7 @@ class TelecomSimulator:
 
     def _apply_fault_to_kpis(self, fault: FaultEvent) -> None:
         sev = fault.severity
-        for t in range(fault.start_tick, (fault.end_tick or self.current_tick) + 1):
+        for t in range(fault.start_tick, min((fault.end_tick or self.current_tick) + 1, len(next(iter(self.kpis.values()))))):
             for nid in fault.affected_node_ids:
                 node = self.nodes[nid]
                 # 1-tick causal lag for downstream towers
@@ -360,6 +372,8 @@ class TelecomSimulator:
 
     def reset_faults(self) -> None:
         self.active_faults.clear()
+        self.mitigated_fault_ids.clear()
+        self.committed_actions.clear()
         for link in self.links.values():
             link.active = not link.is_backup
         self._generate_baseline_telemetry()
@@ -369,6 +383,13 @@ class TelecomSimulator:
         Counterfactual remediation: evaluates before/after KPIs on affected nodes.
         If commit=True, mutates simulator state; if commit=False, simulates without mutating.
         """
+        if action_type not in {"reroute_backup_link", "rebalance_capacity", "reset_radio_unit", "throttle_non_critical"}:
+            raise ValueError(f"Unsupported remediation: {action_type}")
+        if target_id not in self.nodes and target_id not in self.links:
+            raise ValueError(f"Unknown remediation target: {target_id}")
+        if action_type == "reroute_backup_link" and target_id not in self.links:
+            raise ValueError("reroute_backup_link requires a link target")
+
         tick = self.current_tick
         affected = self.get_downstream_nodes(target_id, "link" if target_id in self.links else "node")
         if not affected:
@@ -376,34 +397,36 @@ class TelecomSimulator:
 
         before_lats = [self.kpis[nid][tick].latency_ms for nid in affected]
         before_losses = [self.kpis[nid][tick].packet_loss_pct for nid in affected]
-
-        # Check if there is an active fiber_degradation fault on target_id
         active_fiber_lat = 0.0
         active_fiber_loss = 0.0
-        for f in self.active_faults:
-            if f.fault_type == FaultType.FIBER_DEGRADATION and f.target_id == target_id:
-                active_fiber_lat = 45.0 + 75.0 * f.severity
-                active_fiber_loss = 3.0 + 9.0 * f.severity
+        for fault in self.active_faults:
+            if fault.target_id == target_id and fault.fault_type == FaultType.FIBER_DEGRADATION and fault.fault_id not in self.mitigated_fault_ids:
+                active_fiber_lat = 45.0 + 75.0 * fault.severity
+                active_fiber_loss = 3.0 + 9.0 * fault.severity
 
-        # Simulate effect of remediation
+        # Predict from the untouched baseline series. Restore the RNG after each
+        # counterfactual so candidate evaluation cannot change future telemetry.
+        rng_state = copy.deepcopy(self.rng.bit_generator.state)
         after_lats: list[float] = []
         after_losses: list[float] = []
+        after_throughputs: list[float] = []
         for nid in affected:
             node = self.nodes[nid]
-            rec = self.kpis[nid][tick]
+            rec = self.baseline_kpis[nid][tick]
             if action_type == "reroute_backup_link":
-                # Switching to backup link removes fiber degradation, adds ~2.5ms backup hop
-                clean = self._compute_kpis(node, tick, rec.traffic_mbps * 0.95, extra_latency_ms=2.5)
+                clean = rec.model_copy(update={"latency_ms": round(rec.latency_ms + 2.5, 2)})
             elif action_type == "rebalance_capacity":
+                source = self.kpis[nid][tick] if active_fiber_lat else rec
                 clean = self._compute_kpis(
-                    node, tick, min(rec.traffic_mbps, node.capacity_mbps * 0.72),
+                    node, tick, min(source.traffic_mbps, node.capacity_mbps * 0.72),
                     extra_latency_ms=active_fiber_lat, extra_loss_pct=active_fiber_loss,
                 )
             elif action_type == "reset_radio_unit":
-                clean = self._compute_kpis(node, tick, rec.traffic_mbps, sinr_penalty_db=0.0)
+                clean = rec
             elif action_type == "throttle_non_critical":
+                source = self.kpis[nid][tick] if active_fiber_lat else rec
                 clean = self._compute_kpis(
-                    node, tick, min(rec.traffic_mbps, node.capacity_mbps * 0.78),
+                    node, tick, min(source.traffic_mbps, node.capacity_mbps * 0.78),
                     extra_latency_ms=active_fiber_lat, extra_loss_pct=active_fiber_loss,
                 )
             else:
@@ -411,15 +434,22 @@ class TelecomSimulator:
 
             after_lats.append(clean.latency_ms)
             after_losses.append(clean.packet_loss_pct)
-            if commit:
-                self.kpis[nid][tick] = clean
+            after_throughputs.append(clean.throughput_mbps)
 
-        if commit and action_type == "reroute_backup_link" and target_id in self.links:
-            broken = self.links[target_id]
-            broken.active = False
-            for link in self.links.values():
-                if link.target_id == broken.target_id and link.is_backup:
-                    link.active = True
+        self.rng.bit_generator.state = rng_state
+
+        if commit:
+            if action_type == "reroute_backup_link":
+                broken = self.links[target_id]
+                backups = [link for link in self.links.values() if link.target_id == broken.target_id and link.is_backup]
+                if not backups:
+                    raise ValueError(f"No backup link exists for {target_id}")
+                broken.active = False
+                backups[0].active = True
+            self.committed_actions[target_id] = action_type
+            for fault in self.active_faults:
+                if fault.target_id == target_id:
+                    self.mitigated_fault_ids.add(fault.fault_id)
 
         return {
             "affected_nodes": affected,
@@ -427,4 +457,93 @@ class TelecomSimulator:
             "after_avg_latency_ms": round(float(np.mean(after_lats)), 2),
             "before_avg_loss_pct": round(float(np.mean(before_losses)), 3),
             "after_avg_loss_pct": round(float(np.mean(after_losses)), 3),
+            "before_avg_throughput_mbps": round(float(np.mean([self.kpis[nid][tick].throughput_mbps for nid in affected])), 2),
+            "after_avg_throughput_mbps": round(float(np.mean(after_throughputs)), 2),
         }
+
+    def advance(self) -> dict[str, KPIRecord]:
+        """Generate one new five-minute observation from current traffic and network state."""
+        tick = self.current_tick + 1
+        self.current_tick = tick
+        self.total_ticks = max(self.total_ticks, tick + 1)
+        tower_ids = [nid for nid, n in self.nodes.items() if n.node_type == NodeType.TOWER]
+        agg_ids = [nid for nid, n in self.nodes.items() if n.node_type == NodeType.AGGREGATION]
+        core_ids = [nid for nid, n in self.nodes.items() if n.node_type == NodeType.CORE]
+        traffic_by_node: dict[str, float] = {}
+        records: dict[str, KPIRecord] = {}
+        clean_records: dict[str, KPIRecord] = {}
+
+        def faults_for(nid: str, rec: KPIRecord) -> KPIRecord:
+            updated = rec
+            for fault in self.active_faults:
+                if fault.fault_id in self.mitigated_fault_ids or nid not in fault.affected_node_ids:
+                    continue
+                if fault.target_kind == "link" and not self.links[fault.target_id].active:
+                    continue
+                if tick < fault.start_tick or (fault.end_tick is not None and tick > fault.end_tick):
+                    continue
+                is_root = (fault.target_kind == "node" and nid == fault.target_id) or (
+                    fault.target_kind == "link" and nid == self.links[fault.target_id].target_id
+                )
+                if not is_root and tick == fault.start_tick:
+                    continue
+                if fault.fault_type == FaultType.FIBER_DEGRADATION:
+                    updated = self._compute_kpis(self.nodes[nid], tick, updated.traffic_mbps,
+                                                 extra_latency_ms=45.0 + 75.0 * fault.severity,
+                                                 extra_loss_pct=3.0 + 9.0 * fault.severity)
+                elif fault.fault_type == FaultType.BACKHAUL_CONGESTION:
+                    updated = self._compute_kpis(self.nodes[nid], tick,
+                                                 self.nodes[nid].capacity_mbps * (0.90 + 0.15 * fault.severity),
+                                                 extra_latency_ms=20.0 * fault.severity)
+                elif fault.fault_type == FaultType.EQUIPMENT_FAULT:
+                    updated = self._compute_kpis(self.nodes[nid], tick, updated.traffic_mbps,
+                                                 extra_loss_pct=6.0 * fault.severity,
+                                                 sinr_penalty_db=14.0 * fault.severity)
+                elif fault.fault_type == FaultType.TRAFFIC_SURGE:
+                    updated = self._compute_kpis(self.nodes[nid], tick,
+                                                 updated.traffic_mbps * (1.6 + 0.6 * fault.severity))
+            return updated
+
+        for tid in tower_ids:
+            node = self.nodes[tid]
+            scale = self.tower_scale[tid]
+            action = self.committed_actions.get(node.parent_id or "")
+            factor = 0.72 if action == "rebalance_capacity" else 0.78 if action == "throttle_non_critical" else 1.0
+            demand = node.capacity_mbps * self._diurnal_factor(tick, node.profile) * scale * float(self.rng.normal(1.0, 0.04)) * factor
+            traffic_by_node[tid] = demand
+            clean_records[tid] = self._compute_kpis(node, tick, demand)
+            records[tid] = faults_for(tid, clean_records[tid])
+
+        for aid in agg_ids:
+            demand = sum(traffic_by_node[tid] for tid in tower_ids if self.nodes[tid].parent_id == aid)
+            action = self.committed_actions.get(aid)
+            if action == "rebalance_capacity":
+                demand = min(demand, self.nodes[aid].capacity_mbps * 0.72)
+            elif action == "throttle_non_critical":
+                demand = min(demand, self.nodes[aid].capacity_mbps * 0.78)
+            traffic_by_node[aid] = demand
+            clean_records[aid] = self._compute_kpis(self.nodes[aid], tick, demand)
+            records[aid] = faults_for(aid, clean_records[aid])
+
+        self.link_utilization = {}
+        for aid in agg_ids:
+            parent = self.get_active_parent(aid)
+            active_link = next((link for link in self.links.values() if link.target_id == aid and link.source_id == parent and link.active), None)
+            if active_link:
+                self.link_utilization[active_link.id] = round(traffic_by_node[aid] / max(1.0, active_link.capacity_mbps) * 100.0, 2)
+                if self.link_utilization[active_link.id] > 100.0:
+                    for nid in [aid] + [n for n in tower_ids if self.nodes[n].parent_id == aid]:
+                        rec = records[nid]
+                        records[nid] = self._compute_kpis(self.nodes[nid], tick, rec.traffic_mbps,
+                                                          extra_latency_ms=30.0, extra_loss_pct=5.0)
+
+        for cid in core_ids:
+            demand = sum(traffic_by_node[aid] for aid in agg_ids if self.get_active_parent(aid) == cid)
+            traffic_by_node[cid] = demand
+            clean_records[cid] = self._compute_kpis(self.nodes[cid], tick, demand)
+            records[cid] = faults_for(cid, clean_records[cid])
+
+        for nid, record in records.items():
+            self.kpis[nid].append(record)
+            self.baseline_kpis[nid].append(clean_records[nid])
+        return records
