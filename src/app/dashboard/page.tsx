@@ -273,7 +273,20 @@ export default function DashboardPage() {
         throw new Error(`Investigation failed (${res.status})`);
       }
       const data: InvestigationReport = await res.json();
-      storeReport(data);
+      const mergedReport = commitFix && report
+        ? {
+            ...data,
+            tool_calls: [
+              ...report.tool_calls,
+              ...data.tool_calls.filter((call) => !report.tool_calls.some((prior) =>
+                prior.tool_name === call.tool_name &&
+                JSON.stringify(prior.arguments) === JSON.stringify(call.arguments) &&
+                prior.result_summary === call.result_summary,
+              )),
+            ].map((call, index) => ({ ...call, step: index + 1 })),
+          }
+        : data;
+      storeReport(mergedReport);
       setError(null);
       if (commitFix) {
         await fetchTopology();
