@@ -1,226 +1,80 @@
-"use client";
-
 import Link from "next/link";
-import {
-  Activity,
-  ArrowRight,
-  BarChart3,
-  CheckCircle2,
-  Cpu,
-  GitBranch,
-  Search,
-  ShieldCheck,
-} from "lucide-react";
+import { Activity, ArrowDown, ArrowRight, GitBranch, Radio, ShieldCheck, Waves } from "lucide-react";
+import NetworkHeroScene from "../components/NetworkHeroScene";
+
+const workflow = [
+  ["01", "Detect", "Correlate telemetry with topology to find the initiating fault."],
+  ["02", "Investigate", "Inspect live evidence and trace dependencies across the network."],
+  ["03", "Simulate", "Evaluate a candidate intervention against an isolated twin."],
+  ["04", "Verify", "Require fresh observations before marking recovery complete."],
+];
+
+function TopologyIllustration() {
+  const nodes = [[72, 200], [170, 140], [220, 245], [320, 96], [360, 190], [450, 130], [500, 240], [600, 82], [650, 180], [725, 120], [790, 220]];
+  const edges = [[0,1],[0,2],[1,2],[1,3],[1,4],[2,4],[3,4],[3,5],[4,5],[4,6],[5,6],[5,7],[5,8],[6,8],[7,8],[7,9],[8,9],[8,10],[9,10]];
+  return <svg className="topology-svg" viewBox="0 0 860 330" role="img" aria-label="Illustrative telecom topology showing an upstream fault and downstream affected nodes">
+    <defs><radialGradient id="faultGlow"><stop stopColor="#bd5b35" stopOpacity=".38"/><stop offset="1" stopColor="#bd5b35" stopOpacity="0"/></radialGradient></defs>
+    <ellipse cx="360" cy="190" rx="100" ry="100" fill="url(#faultGlow)" />
+    {edges.map(([a,b], i) => <line key={`e${i}`} x1={nodes[a][0]} y1={nodes[a][1]} x2={nodes[b][0]} y2={nodes[b][1]} className={i === 6 || i === 8 ? "topology-edge edge-fault" : i > 7 && i < 14 ? "topology-edge edge-affected" : "topology-edge"} />)}
+    {nodes.map(([x,y],i) => <g key={`n${i}`} className={`topology-node ${i === 4 ? "node-fault" : i > 4 && i < 9 ? "node-affected" : ""}`}>
+      {i === 4 && <circle cx={x} cy={y} r="26" className="fault-ring"/>}
+      <circle cx={x} cy={y} r={i === 4 ? 7 : i === 3 || i === 7 ? 6 : 4.5} />
+      {(i === 3 || i === 4 || i === 7) && <text x={x+11} y={y-11}>{i === 4 ? "FAULT · LNK-CORE-01" : i === 3 ? "CORE-01" : "AGG-04"}</text>}
+    </g>)}
+    <path d="M360 190 C400 160 420 142 450 130 S510 145 550 130" className="signal-flow" />
+  </svg>;
+}
 
 export default function LandingPage() {
-  return (
-    <div className="min-h-screen bg-[#060913] text-slate-100 font-sans selection:bg-blue-500/30">
-      {/* Subtle Top Radial Glow */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[900px] h-[500px] rounded-full bg-blue-600/15 blur-[140px]" />
+  return <main className="landing-page">
+    <nav className="landing-nav" aria-label="Main navigation">
+      <Link className="brand" href="/"><span className="brand-mark"><Activity size={17}/></span><span>NetTwin <b>AI</b></span></Link>
+      <div className="nav-links"><a href="#method">Method</a><a href="#architecture">Architecture</a><a href="#evaluation">Evaluation</a></div>
+      <Link className="nav-cta" href="/dashboard">Open workspace <ArrowRight size={15}/></Link>
+    </nav>
+
+    <section className="hero" id="overview">
+      <div className="hero-copy">
+        <p className="eyebrow"><span/> ZYRELYX GLOBAL AI HACKATHON</p>
+        <h1>See the fault<br/>behind the <em>alerts.</em></h1>
+        <p className="hero-deck">An AI agent for network operations. Investigate incidents, test remediation in a digital twin, and verify recovery from fresh observations.</p>
+        <div className="hero-actions"><Link className="button-primary" href="/dashboard">Explore the workspace <ArrowRight size={16}/></Link><a className="text-link" href="#method">How it works <ArrowDown size={14}/></a></div>
+        <p className="hero-note">Human approval stays in the loop. Recovery is earned by evidence.</p>
       </div>
+      <div className="hero-visual">
+        <div className="visual-topline"><span>NETWORK PROPAGATION MODEL</span><span>ILLUSTRATIVE</span></div>
+        <NetworkHeroScene fallback={<TopologyIllustration />} />
+        <div className="visual-caption"><span><i className="legend-dot fault"/> Initiating fault</span><span><i className="legend-dot affected"/> Downstream impact</span><span><i className="legend-line"/> Dependency link</span></div>
+      </div>
+      <div className="hero-index"><span>01 / 04</span><span>Fault → evidence → verified recovery</span></div>
+    </section>
 
-      {/* Navbar */}
-      <nav className="relative z-10 max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
-            <Activity className="w-4 h-4 text-white" />
-          </div>
-          <span className="text-base font-bold tracking-tight text-white">NetTwin AI</span>
-        </div>
+    <section className="signal-strip" aria-label="Platform workflow capabilities">
+      <div><Radio/><span>Contextual detection</span></div><div><GitBranch/><span>Topology-aware RCA</span></div><div><Waves/><span>Counterfactual simulation</span></div><div><ShieldCheck/><span>Independent verification</span></div>
+    </section>
 
-        <div className="hidden md:flex items-center gap-8 text-sm text-slate-400">
-          <a href="#overview" className="hover:text-white transition-colors">Overview</a>
-          <a href="#architecture" className="hover:text-white transition-colors">Architecture</a>
-          <a href="#evaluation" className="hover:text-white transition-colors">Evaluation</a>
-        </div>
+    <section className="editorial-section method-section" id="method">
+      <div className="section-heading"><p className="eyebrow">FROM ALARM TO UNDERSTANDING</p><h2>One failure can look<br/>like a hundred symptoms.</h2><p>NetTwin follows dependencies upstream, tests its explanation against telemetry, then asks an operator before any intervention is committed.</p></div>
+      <div className="workflow-list">{workflow.map(([n,title,body]) => <article className="workflow-step" key={n}><span className="step-number">{n}</span><div><h3>{title}</h3><p>{body}</p></div><ArrowRight size={17}/></article>)}</div>
+    </section>
 
-        <Link
-          href="/dashboard"
-          className="px-4 py-2 text-xs font-semibold rounded-full border border-slate-700 bg-slate-900/80 text-white hover:border-blue-500 hover:bg-slate-800 transition-all flex items-center gap-1.5"
-        >
-          Launch Dashboard <ArrowRight className="w-3.5 h-3.5" />
-        </Link>
-      </nav>
+    <section className="workspace-band">
+      <div className="workspace-copy"><p className="eyebrow">THE OPERATIONS WORKSPACE</p><h2>The map is where<br/>the investigation starts.</h2><p>Explore actual network nodes and links, select a node to inspect its KPIs, then run the investigator against the current simulator state.</p><Link className="text-link" href="/dashboard">Open NetTwin workspace <ArrowRight size={15}/></Link></div>
+      <div className="map-preview" aria-label="Stylized preview of the network operations map">
+        <div className="map-grid"/><div className="map-contours"/>
+        <svg viewBox="0 0 640 300" aria-hidden="true"><g className="preview-links"><path d="M90 180 190 115 280 150 355 70 440 120 535 80"/><path d="M190 115 205 230 280 150 390 220 440 120 520 215 535 80"/><path d="M280 150 355 70 440 120 520 215"/></g>{[[90,180],[190,115],[280,150],[355,70],[440,120],[535,80],[205,230],[390,220],[520,215]].map(([x,y],i)=><circle key={i} cx={x} cy={y} r={i===2?7:5} className={i===2?"preview-fault":"preview-node"}/>)}</svg>
+        <div className="map-preview-label"><span className="legend-dot fault"/> Topology preview · illustrative</div>
+      </div>
+    </section>
 
-      {/* Hero Section */}
-      <section id="overview" className="relative z-10 max-w-6xl mx-auto px-6 pt-12 pb-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-        <div className="lg:col-span-6 space-y-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-blue-500/30 bg-blue-500/10 text-blue-300 text-[11px] font-semibold tracking-wider uppercase">
-            Zyrelyx Global AI Hackathon
-          </div>
+    <section className="editorial-section split-section"><div><p className="eyebrow">COUNTERFACTUAL REMEDIATION</p><h2>Test the intervention<br/>before committing it.</h2><p>Candidate changes are evaluated in an isolated simulator state. Operators see the exact proposed action, target, expected impact and secondary checks before approval.</p></div><div className="path-diagram"><div className="path-row"><span>Current path</span><i/><b>DEGRADED</b></div><div className="path-row proposed"><span>Proposed backup</span><i/><b>SIMULATED</b></div><div className="path-footer"><span>Counterfactual only</span><span>Operator approval required</span></div></div></section>
 
-          <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-white leading-[1.1]">
-            NetTwin AI
-            <span className="block mt-2 bg-gradient-to-r from-blue-400 via-indigo-400 to-cyan-300 bg-clip-text text-transparent">
-              Investigate. Simulate. Recover.
-            </span>
-          </h1>
+    <section className="verification-section"><div><p className="eyebrow">INDEPENDENT RECOVERY VERIFICATION</p><h2>A proposed fix is not<br/>proof of recovery.</h2><p>After approval, the backend gathers five fresh observations across its verification window. If acceptance criteria fail, the incident remains open for escalation.</p></div><div className="verification-timeline" aria-label="Five fresh observations are required for recovery verification">{[1,2,3,4,5].map(n=><div key={n}><span className="tick-dot"/><small>OBS {String(n).padStart(2,"0")}</small></div>)}<p>Fresh observations · values shown in the workspace come from the simulator</p></div></section>
 
-          <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
-            An AI agent that investigates network incidents, tests remediation in a digital twin,
-            and independently verifies recovery.
-          </p>
+    <section className="architecture-section" id="architecture"><div className="section-heading compact"><p className="eyebrow">SYSTEM ARCHITECTURE</p><h2>Reasoning with a deterministic ground truth.</h2><p>The model proposes and explains. Topology, simulation and recovery checks remain inspectable application logic.</p></div><div className="architecture-flow"><div><b>Next.js</b><small>Operations UI</small></div><span>↔</span><div><b>FastAPI</b><small>Agent orchestration</small></div><span>↔</span><div><b>Groq LLM</b><small>Structured tool calls</small></div><i/><div className="architecture-backends"><div><b>NetworkX</b><small>Topology & RCA</small></div><div><b>Deterministic simulator</b><small>Counterfactual & verification</small></div></div></div></section>
 
-          <div className="flex flex-wrap items-center gap-4 pt-2">
-            <Link
-              href="/dashboard"
-              className="px-6 py-3 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-sm font-semibold hover:from-blue-500 hover:to-indigo-500 shadow-lg shadow-blue-600/25 flex items-center gap-2 transition-all"
-            >
-              Launch Live NOC <ArrowRight className="w-4 h-4" />
-            </Link>
-            <a
-              href="#evaluation"
-              className="px-6 py-3 rounded-full border border-slate-700 bg-slate-900/60 text-slate-200 text-sm font-medium hover:border-slate-500 transition-all"
-            >
-              View Benchmark
-            </a>
-          </div>
-        </div>
+    <section className="evaluation-section" id="evaluation"><div><p className="eyebrow">EVALUATION</p><h2>Measured within a synthetic scope.</h2></div><div><p>The repository includes a regression benchmark for synthetic fault scenarios. These results describe that benchmark only; they do not establish production accuracy or network-scale performance. Use the workspace to inspect a fresh demonstration and its actual outputs.</p><Link className="text-link" href="/dashboard">Inspect a demonstration <ArrowRight size={15}/></Link></div></section>
 
-        {/* Hero Right: Live Digital Twin Preview Card */}
-        <div className="lg:col-span-6">
-          <div className="rounded-2xl border border-slate-800 bg-[#0B1120]/90 backdrop-blur-xl p-5 shadow-2xl shadow-blue-950/40 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                <span className="text-xs font-mono text-slate-300">48-Node Telecom Digital Twin</span>
-              </div>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                GROQ_LLM • openai/gpt-oss-20b
-              </span>
-            </div>
-
-            {/* Simulated Topology & Incident Callout */}
-            <div className="rounded-xl border border-slate-800/80 bg-[#060913] p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-amber-400" />
-                  Root Cause Isolated: LNK-CORE-01-AGG-01
-                </span>
-                <span className="text-[11px] font-mono text-slate-400">5 tool calls • 4,730 tok</span>
-              </div>
-
-              <div className="space-y-1.5 text-xs font-mono text-slate-300">
-                <div className="flex items-center justify-between bg-slate-900/80 px-3 py-1.5 rounded">
-                  <span className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    get_active_anomalies
-                  </span>
-                  <span className="text-slate-500">8 anomalies</span>
-                </div>
-                <div className="flex items-center justify-between bg-slate-900/80 px-3 py-1.5 rounded">
-                  <span className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    test_root_cause_hypothesis
-                  </span>
-                  <span className="text-slate-500">fiber_degradation</span>
-                </div>
-                <div className="flex items-center justify-between bg-slate-900/80 px-3 py-1.5 rounded">
-                  <span className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    simulate_remediation → verify_recovery
-                  </span>
-                  <span className="text-emerald-400">90.0% recovery</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Before / After KPI Strip */}
-            <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3">
-                <div className="text-[11px] text-slate-400">Latency</div>
-                <div className="text-sm font-mono font-bold text-emerald-400 mt-0.5">11.76 ms</div>
-                <div className="text-[10px] text-slate-500">from 118.05 ms</div>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3">
-                <div className="text-[11px] text-slate-400">Packet Loss</div>
-                <div className="text-sm font-mono font-bold text-emerald-400 mt-0.5">0.053%</div>
-                <div className="text-[10px] text-slate-500">from 10.715%</div>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3">
-                <div className="text-[11px] text-slate-400">Anomalies</div>
-                <div className="text-sm font-mono font-bold text-emerald-400 mt-0.5">0</div>
-                <div className="text-[10px] text-slate-500">from 8 active</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4-Column Feature Strip */}
-      <section id="architecture" className="relative z-10 border-y border-slate-800/80 bg-[#080D1A]">
-        <div className="max-w-6xl mx-auto px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
-          <div className="space-y-2">
-            <Search className="w-5 h-5 text-blue-400" />
-            <h3 className="text-sm font-semibold text-white">Contextual Anomaly Detection</h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Per-node, hour-of-day, and weekday/weekend rolling baselines eliminate false alarms during normal traffic peaks.
-            </p>
-          </div>
-          <div className="space-y-2">
-            <GitBranch className="w-5 h-5 text-indigo-400" />
-            <h3 className="text-sm font-semibold text-white">Topology-Aware RCA</h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Traverses the NetworkX dependency graph to isolate one upstream root cause from downstream alarm storms.
-            </p>
-          </div>
-          <div className="space-y-2">
-            <Cpu className="w-5 h-5 text-cyan-400" />
-            <h3 className="text-sm font-semibold text-white">Counterfactual Remediation</h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Groq function-calling agent tests candidate fixes in the digital twin before requesting human approval.
-            </p>
-          </div>
-          <div className="space-y-2">
-            <ShieldCheck className="w-5 h-5 text-emerald-400" />
-            <h3 className="text-sm font-semibold text-white">Independent Verification</h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Deterministic post-fix checks verify measurable KPI recovery before an incident can be marked RESOLVED.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Evaluation Section */}
-      <section id="evaluation" className="relative z-10 max-w-6xl mx-auto px-6 py-16">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
-          <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400 mb-2">
-              <BarChart3 className="w-4 h-4" /> Held-Out Synthetic Benchmark
-            </div>
-            <h2 className="text-2xl font-bold text-white">12 Unseen Fault Scenarios</h2>
-            <p className="text-xs text-slate-400 mt-1">
-              Evaluated via <code className="text-slate-300">backend/evaluate.py</code> across fiber degradation, backhaul congestion, and equipment faults.
-            </p>
-          </div>
-          <Link
-            href="/dashboard"
-            className="text-xs font-semibold text-blue-400 hover:text-blue-300 flex items-center gap-1"
-          >
-            Open Interactive NOC <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-5">
-            <div className="text-xs text-slate-400">Top-1 RCA Accuracy</div>
-            <div className="text-2xl font-mono font-bold text-white mt-1">100.0%</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-5">
-            <div className="text-xs text-slate-400">Mean Active Anomalies</div>
-            <div className="text-2xl font-mono font-bold text-white mt-1">5.58</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-5">
-            <div className="text-xs text-slate-400">Fix Verification Rate</div>
-            <div className="text-2xl font-mono font-bold text-white mt-1">100.0%</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-5">
-            <div className="text-xs text-slate-400">Avg Latency Recovery</div>
-            <div className="text-2xl font-mono font-bold text-emerald-400 mt-1">60.0%</div>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
+    <footer className="landing-footer"><Link className="brand" href="/"><span className="brand-mark"><Activity size={17}/></span><span>NetTwin <b>AI</b></span></Link><span>Investigate the network. Test the fix. Verify the outcome.</span><div><a href="https://github.com/MANASMATHUR/NetTwin" target="_blank" rel="noreferrer">Source code <ArrowRight size={13}/></a><a href="https://github.com/MANASMATHUR/NetTwin#readme" target="_blank" rel="noreferrer">Documentation</a><Link href="/dashboard">Workspace</Link></div></footer>
+  </main>;
 }

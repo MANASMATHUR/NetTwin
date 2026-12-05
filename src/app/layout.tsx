@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "NetTwin AI | Network Operations",
-  description: "Investigate network incidents, simulate remediation, and verify recovery.",
+  title: "NetTwin AI — Network incident intelligence",
+  description: "Investigate network incidents, simulate remediation, and verify recovery from fresh observations.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
