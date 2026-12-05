@@ -7,12 +7,6 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: projectRoot,
   turbopack: {
     root: projectRoot,
-    rules: {
-      "*.css": {
-        loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
-      },
-    },
   },
   async rewrites() {
     if (process.env.NODE_ENV === "development") {
