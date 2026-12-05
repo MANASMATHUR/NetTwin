@@ -131,6 +131,33 @@ class RemediationAction(BaseModel):
     predicted_impact_score: float
 
 
+class RemediationAssessment(BaseModel):
+    action_id: str
+    action_type: Literal["reroute_backup_link"]
+    target_id: str
+    selected_backup_path: list[str] = Field(default_factory=list)
+    backup_link_id: str | None = None
+    current_capacity_mbps: float | None = None
+    current_traffic_load_mbps: float | None = None
+    available_capacity_mbps: float | None = None
+    additional_rerouted_load_mbps: float | None = None
+    projected_traffic_load_mbps: float | None = None
+    remaining_capacity_mbps: float | None = None
+    current_utilization_pct: float | None = None
+    projected_utilization_pct: float | None = None
+    capacity_status: Literal["FEASIBLE", "CAPACITY_LIMITED", "INSUFFICIENT_DATA"]
+    capacity_data_status: Literal["AVAILABLE", "CAPACITY_DATA_UNAVAILABLE"]
+    secondary_impact_status: Literal["CLEAR", "SECONDARY_IMPACT_DETECTED", "INSUFFICIENT_DATA"]
+    overall_status: Literal[
+        "FEASIBLE", "CAPACITY_LIMITED", "SECONDARY_IMPACT_DETECTED", "INSUFFICIENT_DATA"
+    ]
+    feasible: bool
+    reason: str | None = None
+    core_link_utilization: list[dict[str, Any]] = Field(default_factory=list)
+    secondary_impacts: list[dict[str, Any]] = Field(default_factory=list)
+    downstream_impacts: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class VerificationResult(BaseModel):
     action_id: str
     verified: bool
@@ -171,6 +198,7 @@ class InvestigationReport(BaseModel):
     hypothesis: RootCauseHypothesis | None = None
     candidate_actions: list[RemediationAction] = Field(default_factory=list)
     selected_action: RemediationAction | None = None
+    counterfactual_assessment: RemediationAssessment | None = None
     verification: VerificationResult | None = None
     tool_calls: list[AgentToolCall] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

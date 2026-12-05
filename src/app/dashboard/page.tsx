@@ -70,6 +70,27 @@ interface InvestigationReport {
     description: string;
     predicted_impact_score: number;
   } | null;
+  counterfactual_assessment?: {
+    action_id: string;
+    target_id: string;
+    selected_backup_path: string[];
+    backup_link_id: string | null;
+    current_capacity_mbps: number | null;
+    current_traffic_load_mbps: number | null;
+    available_capacity_mbps: number | null;
+    additional_rerouted_load_mbps: number | null;
+    projected_traffic_load_mbps: number | null;
+    remaining_capacity_mbps: number | null;
+    current_utilization_pct: number | null;
+    projected_utilization_pct: number | null;
+    capacity_status: string;
+    capacity_data_status: string;
+    secondary_impact_status: string;
+    overall_status: string;
+    feasible: boolean;
+    reason: string | null;
+    secondary_impacts: Array<{ node_id?: string; link_id?: string; projected_utilization_pct: number; status: string }>;
+  } | null;
   verification: {
     verified: boolean;
     verification_steps: number;
@@ -539,6 +560,29 @@ export default function DashboardPage() {
               </div>
             )}
 
+            {report.counterfactual_assessment && (
+              <div className={`rounded border p-2.5 space-y-1 ${report.counterfactual_assessment.feasible ? "border-sky-200 bg-sky-50/60" : "border-red-200 bg-red-50/70"}`}>
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
+                  <span>Backup capacity assessment</span>
+                  <span>{report.counterfactual_assessment.overall_status}</span>
+                </div>
+                <div className="text-[10px] text-slate-700 font-mono">
+                  Path {report.counterfactual_assessment.selected_backup_path.join(" → ") || "unavailable"}
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-[10px] text-slate-700">
+                  <span>Capacity {report.counterfactual_assessment.current_capacity_mbps ?? "Unavailable"} Mbps</span>
+                  <span>Current load {report.counterfactual_assessment.current_traffic_load_mbps ?? "Unavailable"} Mbps</span>
+                  <span>Available {report.counterfactual_assessment.available_capacity_mbps ?? "Unavailable"} Mbps</span>
+                  <span>Rerouted {report.counterfactual_assessment.additional_rerouted_load_mbps ?? "Unavailable"} Mbps</span>
+                  <span>Projected {report.counterfactual_assessment.projected_traffic_load_mbps ?? "Unavailable"} Mbps</span>
+                  <span>Remaining {report.counterfactual_assessment.remaining_capacity_mbps ?? "Unavailable"} Mbps</span>
+                  <span>Utilization {report.counterfactual_assessment.current_utilization_pct ?? "Unavailable"}% → {report.counterfactual_assessment.projected_utilization_pct ?? "Unavailable"}%</span>
+                </div>
+                {report.counterfactual_assessment.reason && <small className="block text-[10px] text-red-700">{report.counterfactual_assessment.reason}</small>}
+                {report.counterfactual_assessment.secondary_impacts.map((impact) => <small className="block text-[10px] text-red-700" key={impact.node_id || impact.link_id}>Secondary impact: {impact.node_id || impact.link_id} at {impact.projected_utilization_pct}%</small>)}
+              </div>
+            )}
+
             {report.selected_action && report.verification && (
               <div className="border border-emerald-200 bg-emerald-50/60 rounded p-2.5 space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold text-emerald-900">
@@ -580,7 +624,7 @@ export default function DashboardPage() {
                     {report.verification.acceptance_criteria.map((criterion) => <small key={criterion}>• {criterion}</small>)}
                   </div>
                 </div>}
-                {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (
+                {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (!report.counterfactual_assessment || report.counterfactual_assessment.feasible) && (
                   <div className="flex gap-2">
                     <button onClick={() => runInvestigation(true)} disabled={loading} className="flex-1 py-2 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" /> Approve exact action</button>
                     <button onClick={() => storeReport(null)} disabled={loading} className="px-2 py-2 text-xs border border-slate-300 text-slate-700">Return</button>

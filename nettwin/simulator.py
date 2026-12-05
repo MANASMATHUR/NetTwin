@@ -15,6 +15,7 @@ from .models import (
     NetworkNode,
     NodeType,
     Region,
+    RemediationAssessment,
 )
 
 TICKS_PER_HOUR = 12
@@ -51,6 +52,7 @@ class TelecomSimulator:
         self.current_tick: int = self.total_ticks - 1
 
         self._build_topology()
+        self._baseline_rng_state = copy.deepcopy(self.rng.bit_generator.state)
         self._generate_baseline_telemetry()
 
     def _tick_to_iso(self, tick: int) -> str:
@@ -376,9 +378,135 @@ class TelecomSimulator:
         self.committed_actions.clear()
         for link in self.links.values():
             link.active = not link.is_backup
+        self.rng.bit_generator.state = copy.deepcopy(self._baseline_rng_state)
         self._generate_baseline_telemetry()
 
-    def apply_remediation(self, action_type: str, target_id: str, commit: bool = False) -> dict[str, Any]:
+    def assess_reroute_capacity(self, action_id: str, target_id: str) -> RemediationAssessment:
+        """Assess a core-to-aggregation reroute from live simulator capacity and traffic."""
+        def unavailable(reason: str) -> RemediationAssessment:
+            return RemediationAssessment(
+                action_id=action_id, action_type="reroute_backup_link", target_id=target_id,
+                capacity_status="INSUFFICIENT_DATA", capacity_data_status="CAPACITY_DATA_UNAVAILABLE",
+                secondary_impact_status="INSUFFICIENT_DATA", overall_status="INSUFFICIENT_DATA",
+                feasible=False, reason=reason,
+            )
+
+        primary = self.links.get(target_id)
+        if primary is None or primary.is_backup or not primary.active or primary.target_id not in self.nodes:
+            return unavailable("A valid active primary core-to-aggregation link is required.")
+        agg = self.nodes[primary.target_id]
+        if agg.node_type != NodeType.AGGREGATION:
+            return unavailable("The reroute target is not an aggregation node.")
+        backup = next((link for link in self.links.values()
+                       if link.target_id == agg.id and link.is_backup), None)
+        if backup is None or backup.source_id not in self.nodes:
+            return unavailable("No connected backup core path is available.")
+        tick = self.current_tick
+        required_ids = [agg.id, backup.source_id]
+        if any(nid not in self.kpis or tick >= len(self.kpis[nid]) for nid in required_ids):
+            return unavailable("Current traffic observations are unavailable for the affected path.")
+        capacities = [backup.capacity_mbps, self.nodes[backup.source_id].capacity_mbps, agg.capacity_mbps]
+        if any(not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0 for value in capacities):
+            return unavailable("Capacity data is missing, invalid, or zero for the affected path.")
+
+        demand = self.kpis[agg.id][tick].traffic_mbps
+        current_core_load = self.kpis[backup.source_id][tick].traffic_mbps
+        if not math.isfinite(demand) or demand < 0 or not math.isfinite(current_core_load) or current_core_load < 0:
+            return unavailable("Current aggregation traffic is unavailable or invalid.")
+        backup_load = self.kpis[agg.id][tick].traffic_mbps if backup.active else 0.0
+        backup_available = max(0.0, backup.capacity_mbps - backup_load)
+        projected_backup_load = backup_load + demand
+        projected_backup_util = projected_backup_load / backup.capacity_mbps * 100.0
+
+        core = self.nodes[backup.source_id]
+        core_record = self.kpis[core.id][tick]
+        current_core_load = core_record.traffic_mbps
+        projected_core_load = current_core_load + demand
+        projected_core_util = projected_core_load / core.capacity_mbps * 100.0
+        core_links: list[dict[str, Any]] = []
+        missing_core_data = False
+        for link in self.links.values():
+            if not link.active or link.is_backup or link.source_id != core.id:
+                continue
+            target_record = self.kpis.get(link.target_id, [])
+            if tick >= len(target_record) or not math.isfinite(link.capacity_mbps) or link.capacity_mbps <= 0:
+                missing_core_data = True
+                continue
+            load = target_record[tick].traffic_mbps
+            if link.target_id == agg.id:
+                load = 0.0  # this primary route is moved to the backup path
+            core_links.append({"link_id": link.id, "target_id": link.target_id,
+                               "capacity_mbps": link.capacity_mbps, "current_load_mbps": load,
+                               "projected_utilization_pct": round(load / link.capacity_mbps * 100.0, 2)})
+        if missing_core_data:
+            return unavailable("One or more shared core path observations are unavailable.")
+        core_links.append({"link_id": backup.id, "target_id": agg.id,
+                           "capacity_mbps": backup.capacity_mbps, "current_load_mbps": backup_load,
+                           "projected_load_mbps": projected_backup_load,
+                           "projected_utilization_pct": round(projected_backup_util, 2)})
+
+        path_links = [backup.id]
+        downstream_impacts = [{
+            "node_id": agg.id, "link_id": backup.id, "capacity_mbps": agg.capacity_mbps,
+            "traffic_mbps": demand, "utilization_pct": round(demand / agg.capacity_mbps * 100.0, 2),
+            "impact": "UNCHANGED_AGGREGATION_TRAFFIC",
+        }]
+        downstream = self.get_downstream_nodes(agg.id)
+        for node_id in downstream:
+            if node_id == agg.id:
+                continue
+            node = self.nodes[node_id]
+            if (not math.isfinite(node.capacity_mbps) or node.capacity_mbps <= 0
+                    or tick >= len(self.kpis.get(node_id, []))):
+                return unavailable(f"Capacity or traffic data is unavailable for downstream node {node_id}.")
+            parent_link = next((link for link in self.links.values()
+                                if link.active and link.source_id == agg.id and link.target_id == node_id), None)
+            if parent_link is None or not math.isfinite(parent_link.capacity_mbps) or parent_link.capacity_mbps <= 0:
+                return unavailable(f"An active downstream path is unavailable for {node_id}.")
+            path_links.append(parent_link.id)
+            record = self.kpis[node_id][tick]
+            if not math.isfinite(record.traffic_mbps) or record.traffic_mbps < 0:
+                return unavailable(f"Traffic data is unavailable or invalid for downstream node {node_id}.")
+            downstream_impacts.append({"node_id": node_id, "link_id": parent_link.id,
+                                       "capacity_mbps": node.capacity_mbps,
+                                       "traffic_mbps": record.traffic_mbps,
+                                       "utilization_pct": round(record.traffic_mbps / node.capacity_mbps * 100.0, 2),
+                                       "impact": "UNCHANGED_DOWNSTREAM_TRAFFIC"})
+
+        impacts = []
+        if projected_core_util > 95.0:
+            impacts.append({"node_id": core.id, "capacity_mbps": core.capacity_mbps,
+                            "current_load_mbps": current_core_load, "projected_load_mbps": projected_core_load,
+                            "projected_utilization_pct": round(projected_core_util, 2),
+                            "status": "SECONDARY_IMPACT_DETECTED"})
+        if projected_backup_util > 95.0:
+            impacts.append({"link_id": backup.id, "capacity_mbps": backup.capacity_mbps,
+                            "current_load_mbps": backup_load, "projected_load_mbps": projected_backup_load,
+                            "projected_utilization_pct": round(projected_backup_util, 2),
+                            "status": "SECONDARY_IMPACT_DETECTED"})
+
+        capacity_limited = projected_backup_util > 95.0
+        secondary = projected_core_util > 95.0
+        status = "CAPACITY_LIMITED" if capacity_limited else "SECONDARY_IMPACT_DETECTED" if secondary else "FEASIBLE"
+        return RemediationAssessment(
+            action_id=action_id, action_type="reroute_backup_link", target_id=target_id,
+            selected_backup_path=path_links, backup_link_id=backup.id,
+            current_capacity_mbps=backup.capacity_mbps, current_traffic_load_mbps=backup_load,
+            available_capacity_mbps=round(backup_available, 2), additional_rerouted_load_mbps=round(demand, 2),
+            projected_traffic_load_mbps=round(projected_backup_load, 2),
+            remaining_capacity_mbps=round(backup.capacity_mbps - projected_backup_load, 2),
+            current_utilization_pct=round(backup_load / backup.capacity_mbps * 100.0, 2),
+            projected_utilization_pct=round(projected_backup_util, 2),
+            capacity_status="CAPACITY_LIMITED" if capacity_limited else "FEASIBLE",
+            capacity_data_status="AVAILABLE",
+            secondary_impact_status="SECONDARY_IMPACT_DETECTED" if secondary else "CLEAR",
+            overall_status=status, feasible=status == "FEASIBLE",
+            reason=("Projected backup utilization exceeds the 95% safety threshold." if capacity_limited
+                    else "The destination core would exceed the 95% safety threshold." if secondary else None),
+            core_link_utilization=core_links, secondary_impacts=impacts, downstream_impacts=downstream_impacts,
+        )
+
+    def apply_remediation(self, action_type: str, target_id: str, commit: bool = False, action_id: str = "ACT-UNKNOWN") -> dict[str, Any]:
         """
         Counterfactual remediation: evaluates before/after KPIs on affected nodes.
         If commit=True, mutates simulator state; if commit=False, simulates without mutating.
@@ -389,6 +517,10 @@ class TelecomSimulator:
             raise ValueError(f"Unknown remediation target: {target_id}")
         if action_type == "reroute_backup_link" and target_id not in self.links:
             raise ValueError("reroute_backup_link requires a link target")
+
+        assessment = self.assess_reroute_capacity(action_id, target_id) if action_type == "reroute_backup_link" else None
+        if commit and assessment is not None and not assessment.feasible:
+            raise ValueError(f"Remediation rejected: {assessment.overall_status}: {assessment.reason or 'capacity check failed'}")
 
         tick = self.current_tick
         affected = self.get_downstream_nodes(target_id, "link" if target_id in self.links else "node")
@@ -451,7 +583,7 @@ class TelecomSimulator:
                 if fault.target_id == target_id:
                     self.mitigated_fault_ids.add(fault.fault_id)
 
-        return {
+        result = {
             "affected_nodes": affected,
             "before_avg_latency_ms": round(float(np.mean(before_lats)), 2),
             "after_avg_latency_ms": round(float(np.mean(after_lats)), 2),
@@ -460,6 +592,9 @@ class TelecomSimulator:
             "before_avg_throughput_mbps": round(float(np.mean([self.kpis[nid][tick].throughput_mbps for nid in affected])), 2),
             "after_avg_throughput_mbps": round(float(np.mean(after_throughputs)), 2),
         }
+        if assessment is not None:
+            result["counterfactual_assessment"] = assessment.model_dump()
+        return result
 
     def advance(self) -> dict[str, KPIRecord]:
         """Generate one new five-minute observation from current traffic and network state."""

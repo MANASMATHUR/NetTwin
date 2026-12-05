@@ -51,6 +51,7 @@ class InjectFaultRequest(BaseModel):
 
 class InvestigateRequest(BaseModel):
     commit_fix: bool = False
+    force_deterministic: bool = False
 
 
 class ApproveRequest(BaseModel):
@@ -308,7 +309,7 @@ def run_investigation(req: InvestigateRequest) -> dict:
         raise HTTPException(status_code=400, detail="Approve the exact proposed action through /api/agent/approve")
     with state_lock:
         pending_approvals.clear()
-        report = agent.investigate(commit_fix=False)
+        report = agent.investigate(commit_fix=False, force_deterministic=req.force_deterministic)
         if report.selected_action and report.verification and report.verification.verification_steps == 0:
             pending_approvals[report.investigation_id] = report
         return report.model_dump()

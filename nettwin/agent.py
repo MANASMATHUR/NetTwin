@@ -18,6 +18,7 @@ from .models import (
     IncidentDisposition,
     InvestigationReport,
     RemediationAction,
+    RemediationAssessment,
     RootCauseHypothesis,
     VerificationResult,
 )
@@ -46,6 +47,7 @@ class TelemetryArgs(ToolArgs):
 class SimulateArgs(ToolArgs):
     action_type: Literal["reroute_backup_link", "rebalance_capacity", "reset_radio_unit", "throttle_non_critical"]
     target_id: str = Field(min_length=1, max_length=80)
+    action_id: str = Field(default="ACT-LLM", min_length=1, max_length=80)
 
 
 class NetTwinAgent:
@@ -157,8 +159,8 @@ class NetTwinAgent:
         h = self.analytics.correlate_and_hypothesize(tick=self.sim.current_tick)
         return h.model_dump() if h else {"hypothesis": None}
 
-    def _tool_simulate_remediation(self, action_type: str, target_id: str) -> dict[str, Any]:
-        return self.sim.apply_remediation(action_type=action_type, target_id=target_id, commit=False)
+    def _tool_simulate_remediation(self, action_type: str, target_id: str, action_id: str = "ACT-LLM") -> dict[str, Any]:
+        return self.sim.apply_remediation(action_type=action_type, target_id=target_id, commit=False, action_id=action_id)
 
     def _tool_verify_recovery(self) -> dict[str, Any]:
         anoms = self.analytics.detect_anomalies(tick=self.sim.current_tick)
@@ -170,7 +172,7 @@ class NetTwinAgent:
 
     def _commit_and_verify(self, action: RemediationAction, anomaly_count_before: int) -> tuple[dict[str, Any], VerificationResult]:
         """Commit an operator-approved action, then verify five new simulator ticks."""
-        result = self.sim.apply_remediation(action.action_type, action.target_id, commit=True)
+        result = self.sim.apply_remediation(action.action_type, action.target_id, commit=True, action_id=action.action_id)
         affected = result["affected_nodes"]
         baseline_latency = result["before_avg_latency_ms"]
         baseline_loss = result["before_avg_loss_pct"]
@@ -259,6 +261,12 @@ class NetTwinAgent:
             raise ValueError("Investigation has no proposed remediation")
         if report.verification is None or report.verification.verification_steps != 0:
             raise ValueError("Investigation is not awaiting approval")
+        if action.action_type == "reroute_backup_link":
+            fresh = self.sim.assess_reroute_capacity(action.action_id, action.target_id)
+            if not fresh.feasible:
+                raise ValueError(f"Remediation rejected: {fresh.overall_status}: {fresh.reason or 'capacity check failed'}")
+            if report.counterfactual_assessment is None or report.counterfactual_assessment.model_dump() != fresh.model_dump():
+                raise ValueError("Capacity assessment changed; investigate again before approval")
         _, verification = self._commit_and_verify(action, report.active_anomaly_count)
         report.verification = verification
         report.disposition = IncidentDisposition.RESOLVED if verification.verified else IncidentDisposition.ESCALATED
@@ -507,6 +515,7 @@ class NetTwinAgent:
         hypothesis: RootCauseHypothesis | None = resume_report.hypothesis if resume_report else None
         selected_action: RemediationAction | None = resume_report.selected_action if resume_report else None
         last_sim_result: dict[str, Any] | None = None
+        counterfactual_assessment: RemediationAssessment | None = resume_report.counterfactual_assessment if resume_report else None
         already_simulated = any(tc.tool_name == "simulate_remediation" for tc in tool_calls)
         seen_calls: set[tuple[str, str]] = {(tc.tool_name, json.dumps(tc.arguments, sort_keys=True)) for tc in tool_calls}
         verified_called = False
@@ -669,7 +678,9 @@ class NetTwinAgent:
                     hypothesis = RootCauseHypothesis(**result)
                 if ok and fn_name == "simulate_remediation" and "after_avg_latency_ms" in result:
                     parsed = json.loads(fn_args) if isinstance(fn_args, str) else fn_args
-                    selected_action = RemediationAction(
+                    assessment_data = result.get("counterfactual_assessment")
+                    counterfactual_assessment = RemediationAssessment(**assessment_data) if assessment_data else None
+                    candidate_action = RemediationAction(
                         action_id="ACT-LLM",
                         action_type=parsed.get("action_type", "reroute_backup_link"),
                         target_id=parsed.get("target_id", ""),
@@ -677,6 +688,7 @@ class NetTwinAgent:
                         predicted_impact_score=round(max(0.0, result["before_avg_latency_ms"] - result["after_avg_latency_ms"]), 2),
                     )
                     last_sim_result = result
+                    selected_action = candidate_action if counterfactual_assessment is None or counterfactual_assessment.feasible else None
 
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(result)[:2000]})
             if verified_called and selected_action and last_sim_result:
@@ -736,6 +748,7 @@ class NetTwinAgent:
             alarm_compression_ratio=round(max(1.0, float(len(active_anoms))), 2),
             hypothesis=hypothesis,
             selected_action=selected_action,
+            counterfactual_assessment=counterfactual_assessment,
             verification=verification,
             tool_calls=tool_calls,
             errors=errors,
@@ -819,13 +832,25 @@ class NetTwinAgent:
         candidates = self._build_candidates(hypothesis)
         best_action: RemediationAction | None = None
         best_sim: dict[str, Any] | None = None
+        rejected_assessment: RemediationAssessment | None = None
+        rejected_sim: dict[str, Any] | None = None
         best_score = -1.0
 
         for cand in candidates:
             _, sim_res = self._execute_registered_tool(
                 tool_calls, AgentState.SIMULATING_FIX, "simulate_remediation",
-                {"action_type": cand.action_type, "target_id": cand.target_id},
+                {"action_type": cand.action_type, "target_id": cand.target_id, "action_id": cand.action_id},
             )
+            assessment_data = sim_res.get("counterfactual_assessment")
+            assessment = RemediationAssessment(**assessment_data) if assessment_data else None
+            if assessment is not None and not assessment.feasible:
+                rejected_assessment = assessment
+                rejected_sim = sim_res
+                continue
+            # For a fiber fault, do not silently substitute a throttle that leaves
+            # the failed physical route in place after its redundant path is rejected.
+            if rejected_assessment is not None:
+                continue
             score = round(
                 max(0.0, sim_res["before_avg_latency_ms"] - sim_res["after_avg_latency_ms"])
                 + 10.0 * max(0.0, sim_res["before_avg_loss_pct"] - sim_res["after_avg_loss_pct"]),
@@ -873,6 +898,22 @@ class NetTwinAgent:
             else:
                 final_state = AgentState.ESCALATED if commit_fix else AgentState.SIMULATING_FIX
                 disposition = IncidentDisposition.ESCALATED if commit_fix else IncidentDisposition.UNRESOLVED
+        elif rejected_assessment is not None and rejected_sim is not None:
+            verification = VerificationResult(
+                action_id=rejected_assessment.action_id,
+                verified=False,
+                before_avg_latency_ms=rejected_sim["before_avg_latency_ms"],
+                after_avg_latency_ms=rejected_sim["before_avg_latency_ms"],
+                before_avg_loss_pct=rejected_sim["before_avg_loss_pct"],
+                after_avg_loss_pct=rejected_sim["before_avg_loss_pct"],
+                before_anomaly_count=len(anomalies),
+                after_anomaly_count=len(anomalies),
+                recovery_pct=0.0,
+                summary="No remediation was approved because the backup path failed its capacity assessment.",
+                verification_steps=0,
+                secondary_path_max_utilization_pct=rejected_assessment.projected_utilization_pct or 0.0,
+                acceptance_criteria=["Rejected remediations cannot be committed or marked resolved."],
+            )
 
         return InvestigationReport(
             investigation_id=inv_id,
@@ -888,6 +929,8 @@ class NetTwinAgent:
             hypothesis=hypothesis,
             candidate_actions=candidates,
             selected_action=best_action,
+            counterfactual_assessment=(RemediationAssessment(**best_sim["counterfactual_assessment"])
+                                       if best_sim and best_sim.get("counterfactual_assessment") else rejected_assessment),
             verification=verification,
             tool_calls=tool_calls,
         )
