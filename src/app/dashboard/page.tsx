@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
-  ArrowLeft,
   CheckCircle2,
   Cpu,
   Play,
@@ -25,6 +24,11 @@ interface KPIRecord {
   packet_loss_pct: number;
   prb_utilization: number;
   throughput_mbps: number;
+}
+
+interface ContextualBaseline {
+  mean: number;
+  std: number;
 }
 
 interface AgentToolCall {
@@ -83,7 +87,8 @@ export default function DashboardPage() {
   const [links, setLinks] = useState<NetLink[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string>("TOWER-01");
   const [kpiSeries, setKpiSeries] = useState<KPIRecord[]>([]);
-  const [baselineLat, setBaselineLat] = useState<{ mean: number; std: number } | null>(null);
+  const [baselineLat, setBaselineLat] = useState<ContextualBaseline | null>(null);
+  const [baselineLoss, setBaselineLoss] = useState<ContextualBaseline | null>(null);
   const [report, setReport] = useState<InvestigationReport | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +114,7 @@ export default function DashboardPage() {
       const data = await res.json();
       setKpiSeries(data.records);
       setBaselineLat(data.baselines?.latency_ms ?? null);
+      setBaselineLoss(data.baselines?.packet_loss_pct ?? null);
     } catch {
       // ignore
     }
@@ -146,6 +152,7 @@ export default function DashboardPage() {
         if (!cancelled) {
           setKpiSeries(data.records);
           setBaselineLat(data.baselines?.latency_ms ?? null);
+          setBaselineLoss(data.baselines?.packet_loss_pct ?? null);
         }
       } catch {
         // ignore
@@ -240,25 +247,29 @@ export default function DashboardPage() {
     .join(" ");
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-slate-100 text-slate-900 font-sans">
-      <div className="absolute inset-0 z-0">
+    <div className="dashboard-shell relative h-screen w-screen overflow-hidden bg-slate-100 text-slate-900 font-sans">
+      <div className="dashboard-map absolute inset-0 z-0">
         <NetworkMap
           nodes={nodes}
           links={links}
           selectedNodeId={selectedNodeId}
+          rootCauseId={report?.hypothesis?.root_cause_id ?? null}
           onSelectNode={setSelectedNodeId}
         />
       </div>
 
-      <header className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-full px-4 py-2">
+      <header className="dashboard-header absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-full px-4 py-2">
         <Link
           href="/"
           className="flex items-center gap-1.5 pr-3 border-r border-slate-200 text-slate-600 hover:text-slate-900"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
           <Activity className="w-4 h-4 text-emerald-600" />
           <span className="text-xs font-bold tracking-tight text-slate-900">NetTwin AI</span>
         </Link>
+
+        <span className="hidden lg:inline text-[10px] uppercase tracking-widest text-slate-500">Bengaluru network</span>
+        <span className="hidden sm:inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-600" aria-live="polite"><i className={`status-indicator ${anomalousCount ? "is-degraded" : "is-healthy"}`} />{anomalousCount ? `${anomalousCount} affected` : "Network nominal"}</span>
+        {report && <span className="hidden xl:inline text-[10px] font-mono text-slate-500">{report.mode} · {report.model_name}</span>}
 
         <select
           value={selectedFault}
@@ -297,12 +308,12 @@ export default function DashboardPage() {
       </header>
 
       {error && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-red-600 text-white text-xs px-4 py-1.5 rounded-full shadow">
+        <div className="dashboard-error absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-red-600 text-white text-xs px-4 py-1.5 rounded-full shadow">
           {error}
         </div>
       )}
 
-      <aside className="absolute top-20 left-4 z-10 w-72 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg p-3.5 flex flex-col gap-3">
+      <aside className="dashboard-node-inspector absolute top-20 left-4 z-10 w-72 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg p-3.5 flex flex-col gap-3">
         <div className="flex items-center justify-between border-b border-slate-100 pb-2">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
             Node Inspector
@@ -325,8 +336,17 @@ export default function DashboardPage() {
               </span>
             </div>
             <div className="flex items-center justify-between">
+              <span className="text-slate-500">Node type</span>
+              <span className="font-medium capitalize text-slate-800">{selectedNode.node_type}</span>
+            </div>
+            <div className="flex items-center justify-between">
               <span className="text-slate-500">Region</span>
               <span className="font-medium text-slate-800">{selectedNode.region}</span>
+            </div>
+            <div className="border-t border-slate-200 pt-2 text-[10px] leading-relaxed text-slate-600">
+              <div><span className="font-semibold text-slate-700">Primary upstream:</span> {selectedNode.parent_id ?? "Network root"}</div>
+              {selectedNode.backup_parent_id && <div><span className="font-semibold text-slate-700">Backup upstream:</span> {selectedNode.backup_parent_id}</div>}
+              <div><span className="font-semibold text-slate-700">Downstream:</span> {nodes.filter((node) => node.parent_id === selectedNode.id).map((node) => node.id).join(", ") || "None"}</div>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1">
               <div className="bg-slate-50 p-2 rounded border border-slate-100">
@@ -359,8 +379,8 @@ export default function DashboardPage() {
 
         <div>
           <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1">
-            <span>Latency vs. Contextual Baseline</span>
-            {baselineLat && <span className="font-mono">{baselineLat.mean}ms</span>}
+            <span>Latency observations ({kpiSeries.length})</span>
+            {selectedNode?.current_kpi.timestamp && <span className="font-mono">{selectedNode.current_kpi.timestamp}</span>}
           </div>
           <svg viewBox="0 0 260 70" className="w-full h-16 bg-slate-50 rounded border border-slate-100">
             {baselineLat && (
@@ -376,10 +396,14 @@ export default function DashboardPage() {
             )}
             {points && <polyline fill="none" stroke="#0f172a" strokeWidth="1.8" points={points} />}
           </svg>
+          <div className="mt-1 grid grid-cols-2 gap-2 text-[9px] text-slate-500">
+            <span>Latency baseline: {baselineLat ? `${baselineLat.mean} ± ${baselineLat.std} ms` : "Unavailable"}</span>
+            <span>Loss baseline: {baselineLoss ? `${baselineLoss.mean} ± ${baselineLoss.std}%` : "Unavailable"}</span>
+          </div>
         </div>
       </aside>
 
-      <div className="absolute bottom-4 left-4 z-10 flex items-center gap-4 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg px-4 py-2.5 text-xs">
+      <div className="dashboard-metrics absolute bottom-4 left-4 z-10 flex items-center gap-4 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg px-4 py-2.5 text-xs">
         <div>
           <div className="text-[10px] uppercase tracking-wider text-slate-500">Active Nodes</div>
           <div className="font-mono font-bold text-sm text-slate-900">{nodes.length}</div>
@@ -398,7 +422,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <aside className="absolute top-20 right-4 bottom-4 z-10 w-96 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg p-4 flex flex-col gap-3 overflow-hidden">
+      <aside className="dashboard-inspector absolute top-20 right-4 bottom-4 z-10 w-96 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-lg p-4 flex flex-col gap-3 overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-100 pb-2">
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 text-slate-800" />
@@ -450,15 +474,16 @@ export default function DashboardPage() {
                 <div className="flex items-center justify-between text-xs font-semibold text-emerald-900">
                   <span className="flex items-center gap-1">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    {report.selected_action.action_type}
+                    {report.verification.verified ? "Recovery verified" : "Counterfactual estimate"}
                   </span>
                   <span className="font-mono text-[11px] text-emerald-700">
                     +{report.verification.recovery_pct}% recovery
                   </span>
                 </div>
+                <div className="text-[10px] text-slate-600 font-mono">{report.selected_action.action_id} · {report.selected_action.action_type} · {report.selected_action.target_id}</div>
                 <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                   <div className="bg-white p-1.5 rounded border border-slate-200">
-                    Lat: {report.verification.before_avg_latency_ms} →{" "}
+                    Latency: {report.verification.before_avg_latency_ms} →{" "}
                     <span className="text-emerald-600 font-bold">{report.verification.after_avg_latency_ms}ms</span>
                   </div>
                   <div className="bg-white p-1.5 rounded border border-slate-200">
@@ -466,14 +491,12 @@ export default function DashboardPage() {
                     <span className="text-emerald-600 font-bold">{report.verification.after_avg_loss_pct}%</span>
                   </div>
                 </div>
+                {report.verification.verified && <div className="recovery-window"><span>5 fresh observations</span><div aria-label="Five fresh verification observations passed">{[1, 2, 3, 4, 5].map((tick) => <i key={tick} />)}</div><small>{report.verification.summary}</small></div>}
                 {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (
-                  <button
-                    onClick={() => runInvestigation(true)}
-                    disabled={loading}
-                    className="w-full py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Commit Fix
-                  </button>
+                  <div className="flex gap-2">
+                    <button onClick={() => runInvestigation(true)} disabled={loading} className="flex-1 py-2 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" /> Approve exact action</button>
+                    <button onClick={() => setReport(null)} disabled={loading} className="px-2 py-2 text-xs border border-slate-300 text-slate-700">Return</button>
+                  </div>
                 )}
               </div>
             )}
