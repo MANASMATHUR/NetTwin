@@ -69,6 +69,19 @@ interface InvestigationReport {
   } | null;
   verification: {
     verified: boolean;
+    verification_steps: number;
+    sampled_metrics: Array<{
+      tick: number;
+      latency_ms: number;
+      packet_loss_pct: number;
+      throughput_mbps: number;
+      clean_throughput_mbps: number;
+      throughput_recovery_pct: number;
+      anomaly_count: number;
+      secondary_path_utilization_pct: number;
+    }>;
+    secondary_path_max_utilization_pct: number;
+    acceptance_criteria: string[];
     before_avg_latency_ms: number;
     after_avg_latency_ms: number;
     before_avg_loss_pct: number;
@@ -482,7 +495,7 @@ export default function DashboardPage() {
                     +{report.verification.recovery_pct}% recovery
                   </span>
                 </div>
-                <div className="text-[10px] text-slate-600 font-mono">{report.selected_action.action_id} · {report.selected_action.action_type} · {report.selected_action.target_id}</div>
+                <div className="text-[10px] text-slate-600 font-mono">{report.selected_action.action_id} · {report.selected_action.action_type} · {report.selected_action.target_id} · impact {report.selected_action.predicted_impact_score}</div>
                 <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                   <div className="bg-white p-1.5 rounded border border-slate-200">
                     Latency: {report.verification.before_avg_latency_ms} →{" "}
@@ -493,7 +506,25 @@ export default function DashboardPage() {
                     <span className="text-emerald-600 font-bold">{report.verification.after_avg_loss_pct}%</span>
                   </div>
                 </div>
-                {report.verification.verified && <div className="recovery-window"><span>5 fresh observations</span><div aria-label="Five fresh verification observations passed">{[1, 2, 3, 4, 5].map((tick) => <i key={tick} />)}</div><small>{report.verification.summary}</small></div>}
+                {report.verification.verified && <div className="recovery-window">
+                  <span>{report.verification.verification_steps} fresh simulator observations</span>
+                  <div aria-label={`${report.verification.verification_steps} fresh verification observations passed`}>{report.verification.sampled_metrics.map((sample) => <i key={sample.tick} />)}</div>
+                  <small>{report.verification.summary}</small>
+                  <div className="verification-samples" aria-label="Fresh recovery observations">
+                    {report.verification.sampled_metrics.map((sample, index) => (
+                      <div className="verification-sample" key={sample.tick}>
+                        <b>Observation {index + 1}<span>Tick {sample.tick}</span></b>
+                        <span>Latency <strong>{sample.latency_ms} ms</strong> · Packet loss <strong>{sample.packet_loss_pct}%</strong></span>
+                        <span>Throughput recovery <strong>{sample.throughput_recovery_pct}%</strong> · Anomalies <strong>{sample.anomaly_count}</strong></span>
+                        <span>Backup path utilization <strong>{sample.secondary_path_utilization_pct}%</strong></span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="verification-criteria">
+                    <b>Recovery criteria · max backup utilization {report.verification.secondary_path_max_utilization_pct}%</b>
+                    {report.verification.acceptance_criteria.map((criterion) => <small key={criterion}>• {criterion}</small>)}
+                  </div>
+                </div>}
                 {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (
                   <div className="flex gap-2">
                     <button onClick={() => runInvestigation(true)} disabled={loading} className="flex-1 py-2 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" /> Approve exact action</button>
@@ -514,7 +545,7 @@ export default function DashboardPage() {
                       <span>{tc.step}. <strong>{tc.tool_name}</strong></span>
                       <span className="text-slate-400">{tc.duration_ms}ms</span>
                     </div>
-                    <div className="text-slate-500 truncate">{tc.result_summary}</div>
+                    <div className="text-slate-500 whitespace-normal break-words">{tc.result_summary}</div>
                   </div>
                 ))}
               </div>
