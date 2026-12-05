@@ -418,7 +418,7 @@ $env:GROQ_API_KEY = ""
 # Objective 12-scenario evaluation
 .\.venv\Scripts\python.exe evaluate.py
 
-# Frontend production build (Webpack)
+# Frontend production build (`npm run build` → `next build --webpack`)
 cd ..\frontend
 npm run build
 ```
