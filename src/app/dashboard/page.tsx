@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -16,6 +16,7 @@ import {
 import NetworkMap, { NetLink, NetNode } from "../../components/NetworkMap";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+const REPORT_SESSION_KEY = "nettwin:last-investigation";
 
 interface KPIRecord {
   tick: number;
@@ -42,6 +43,8 @@ interface AgentToolCall {
 
 interface InvestigationReport {
   investigation_id: string;
+  started_at: string;
+  completed_at: string;
   state: string;
   execution_status?: string;
   disposition?: string;
@@ -95,6 +98,33 @@ interface InvestigationReport {
   errors?: string[];
 }
 
+const reportListeners = new Set<() => void>();
+
+function subscribeToReport(onChange: () => void) {
+  reportListeners.add(onChange);
+  return () => {
+    reportListeners.delete(onChange);
+  };
+}
+
+function getReportSnapshot() {
+  try {
+    return window.sessionStorage.getItem(REPORT_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeReport(report: InvestigationReport | null) {
+  try {
+    if (report) window.sessionStorage.setItem(REPORT_SESSION_KEY, JSON.stringify(report));
+    else window.sessionStorage.removeItem(REPORT_SESSION_KEY);
+  } catch {
+    // Storage can be unavailable in private or restricted browser contexts.
+  }
+  reportListeners.forEach((listener) => listener());
+}
+
 export default function DashboardPage() {
   const [nodes, setNodes] = useState<NetNode[]>([]);
   const [links, setLinks] = useState<NetLink[]>([]);
@@ -102,7 +132,18 @@ export default function DashboardPage() {
   const [kpiSeries, setKpiSeries] = useState<KPIRecord[]>([]);
   const [baselineLat, setBaselineLat] = useState<ContextualBaseline | null>(null);
   const [baselineLoss, setBaselineLoss] = useState<ContextualBaseline | null>(null);
-  const [report, setReport] = useState<InvestigationReport | null>(null);
+  const reportSnapshot = useSyncExternalStore(subscribeToReport, getReportSnapshot, () => null);
+  const report = useMemo(() => {
+    if (!reportSnapshot) return null;
+    try {
+      const parsed = JSON.parse(reportSnapshot) as InvestigationReport;
+      return parsed && typeof parsed.investigation_id === "string" && Array.isArray(parsed.tool_calls)
+        ? parsed
+        : null;
+    } catch {
+      return null;
+    }
+  }, [reportSnapshot]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFault, setSelectedFault] = useState<string>("fiber");
@@ -178,7 +219,7 @@ export default function DashboardPage() {
 
   const injectSelectedFault = async () => {
     setLoading(true);
-    setReport(null);
+    storeReport(null);
     const map: Record<string, { fault_type: string; target_id: string }> = {
       fiber: { fault_type: "fiber_degradation", target_id: "LNK-CORE-01-AGG-01" },
       congestion: { fault_type: "backhaul_congestion", target_id: "AGG-03" },
@@ -200,7 +241,7 @@ export default function DashboardPage() {
 
   const resetNetwork = async () => {
     setLoading(true);
-    setReport(null);
+    storeReport(null);
     try {
       await fetch(`${API_BASE}/api/faults/reset`, { method: "POST" });
       await fetchTopology();
@@ -212,7 +253,7 @@ export default function DashboardPage() {
 
   const runInvestigation = async (commitFix: boolean) => {
     setLoading(true);
-    if (!commitFix) setReport(null);
+    if (!commitFix) storeReport(null);
     try {
       const approval = commitFix ? report?.selected_action : null;
       if (commitFix && !approval) {
@@ -232,7 +273,7 @@ export default function DashboardPage() {
         throw new Error(`Investigation failed (${res.status})`);
       }
       const data: InvestigationReport = await res.json();
-      setReport(data);
+      storeReport(data);
       setError(null);
       if (commitFix) {
         await fetchTopology();
@@ -464,6 +505,7 @@ export default function DashboardPage() {
                 <span>{report.token_usage.total_tokens} tok</span>
               ) : null}
             </div>
+            <div className="text-[9px] text-slate-500">Investigation timeline · {new Date(report.started_at).toLocaleTimeString()} → {new Date(report.completed_at).toLocaleTimeString()}</div>
 
             {report.hypothesis && (
               <div className="border border-amber-200 bg-amber-50/60 rounded p-2.5 space-y-1">
@@ -528,7 +570,7 @@ export default function DashboardPage() {
                 {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (
                   <div className="flex gap-2">
                     <button onClick={() => runInvestigation(true)} disabled={loading} className="flex-1 py-2 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" /> Approve exact action</button>
-                    <button onClick={() => setReport(null)} disabled={loading} className="px-2 py-2 text-xs border border-slate-300 text-slate-700">Return</button>
+                    <button onClick={() => storeReport(null)} disabled={loading} className="px-2 py-2 text-xs border border-slate-300 text-slate-700">Return</button>
                   </div>
                 )}
               </div>
