@@ -152,6 +152,8 @@ def _restore_session_state(cookie_val: str) -> None:
         data = json.loads(raw.decode("utf-8"))
     except Exception:
         return
+    sim.current_tick = (sim.days * 288) - 1
+    sim.total_ticks = sim.days * 288
     sim.reset_faults()
     pending_approvals.clear()
     for f in data.get("faults", []):
@@ -180,6 +182,8 @@ async def vercel_session_sync(request: Request, call_next: Callable[..., Any]) -
         if cookie_val:
             _restore_session_state(cookie_val)
         else:
+            sim.current_tick = (sim.days * 288) - 1
+            sim.total_ticks = sim.days * 288
             sim.reset_faults()
             pending_approvals.clear()
     response = await call_next(request)
@@ -225,7 +229,24 @@ def get_topology() -> dict:
                 "current_kpi": kpi.model_dump(),
             }
         )
-    links_out = [l.model_dump() for l in sim.links.values()]
+    faults_by_target = {fault.target_id: fault.model_dump() for fault in sim.active_faults}
+    links_out = []
+    for link in sim.links.values():
+        utilization = sim.link_utilization.get(link.id)
+        if utilization is None and link.active:
+            target_kpi = sim.kpis[link.target_id][sim.current_tick]
+            utilization = round(
+                (target_kpi.traffic_mbps / max(1.0, link.capacity_mbps)) * 100.0,
+                2,
+            )
+        active_fault = faults_by_target.get(link.id)
+        links_out.append({
+            **link.model_dump(),
+            "link_type": "backup" if link.is_backup else "primary",
+            "utilization_pct": utilization,
+            "status": "faulted" if active_fault else "active" if link.active else "inactive",
+            "active_fault": active_fault,
+        })
     return {
         "current_tick": sim.current_tick,
         "nodes": nodes_out,
@@ -274,6 +295,8 @@ def inject_fault(req: InjectFaultRequest) -> dict:
 @app.post("/api/faults/reset")
 def reset_faults() -> dict:
     with state_lock:
+        sim.current_tick = (sim.days * 288) - 1
+        sim.total_ticks = sim.days * 288
         sim.reset_faults()
         pending_approvals.clear()
         return {"status": "reset", "anomaly_count": len(analytics.detect_anomalies())}

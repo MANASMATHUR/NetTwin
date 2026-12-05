@@ -12,8 +12,13 @@ export interface NetNode {
   lat: number;
   lon: number;
   capacity_mbps: number;
+  parent_id: string | null;
+  backup_parent_id: string | null;
   status: string;
   current_kpi: {
+    timestamp: string;
+    tick: number;
+    traffic_mbps: number;
     latency_ms: number;
     packet_loss_pct: number;
     prb_utilization: number;
@@ -28,12 +33,24 @@ export interface NetLink {
   target_id: string;
   is_backup: boolean;
   active: boolean;
+  link_type: "primary" | "backup";
+  capacity_mbps: number;
+  base_latency_ms: number;
+  utilization_pct: number | null;
+  status: "active" | "inactive" | "faulted";
+  active_fault: {
+    fault_id: string;
+    fault_type: string;
+    severity: number;
+    description: string;
+  } | null;
 }
 
 interface NetworkMapProps {
   nodes: NetNode[];
   links: NetLink[];
   selectedNodeId: string | null;
+  rootCauseId: string | null;
   onSelectNode: (nodeId: string) => void;
 }
 
@@ -49,11 +66,16 @@ export default function NetworkMap({
   nodes,
   links,
   selectedNodeId,
+  rootCauseId,
   onSelectNode,
 }: NetworkMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const popupRef = useRef<maplibregl.Popup | null>(null);
+  const linkEventsRef = useRef(false);
+  const linksRef = useRef(links);
+  const nodesRef = useRef(nodes);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -73,12 +95,17 @@ export default function NetworkMap({
     mapRef.current = map;
 
     return () => {
+      popupRef.current?.remove();
+      popupRef.current = null;
       map.remove();
       mapRef.current = null;
+      linkEventsRef.current = false;
     };
   }, []);
 
   useEffect(() => {
+    linksRef.current = links;
+    nodesRef.current = nodes;
     const map = mapRef.current;
     if (!map) return;
 
@@ -95,8 +122,26 @@ export default function NetworkMap({
             type: "Feature" as const,
             properties: {
               id: l.id,
-              color: isDegraded ? "#bd5b25" : l.is_backup ? "#6c8f89" : "#77817a",
-              width: isDegraded ? 2.5 : l.is_backup ? 1.25 : 1.8,
+              color: l.active_fault
+                ? "#a83224"
+                : l.id === rootCauseId
+                  ? "#c45e40"
+                  : src.id === selectedNodeId || dst.id === selectedNodeId
+                    ? "#24796e"
+                    : isDegraded
+                      ? "#bd5b25"
+                      : l.is_backup
+                        ? "#6c8f89"
+                        : "#77817a",
+              width: l.active_fault || l.id === rootCauseId
+                ? 4
+                : src.id === selectedNodeId || dst.id === selectedNodeId
+                  ? 3.2
+                  : isDegraded
+                    ? 2.5
+                    : l.is_backup
+                      ? 1.25
+                      : 1.8,
             },
             geometry: {
               type: "LineString" as const,
@@ -130,6 +175,70 @@ export default function NetworkMap({
           },
         });
       }
+
+      if (!linkEventsRef.current && map.getLayer("network-links-layer")) {
+        map.on("click", "network-links-layer", (event) => {
+          const feature = event.features?.[0];
+          const linkId = feature?.properties?.id;
+          if (typeof linkId !== "string") return;
+          const link = linksRef.current.find((item) => item.id === linkId);
+          if (!link) return;
+          const sourceNode = nodesRef.current.find((item) => item.id === link.source_id);
+          const targetNode = nodesRef.current.find((item) => item.id === link.target_id);
+          const content = document.createElement("div");
+          content.style.cssText = "font:12px/1.45 Arial,sans-serif;color:#292d28;min-width:190px;max-width:260px";
+          const title = document.createElement("strong");
+          title.textContent = link.id;
+          title.style.display = "block";
+          title.style.marginBottom = "7px";
+          content.append(title);
+          const addRow = (label: string, value: string) => {
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;justify-content:space-between;gap:14px;border-top:1px solid #e5e3dc;padding:4px 0";
+            const key = document.createElement("span");
+            key.style.color = "#6c7069";
+            key.textContent = label;
+            const detail = document.createElement("span");
+            detail.style.textAlign = "right";
+            detail.textContent = value;
+            row.append(key, detail);
+            content.append(row);
+          };
+          const sourceName = sourceNode ? `${sourceNode.name} (${sourceNode.id})` : link.source_id;
+          const targetName = targetNode ? `${targetNode.name} (${targetNode.id})` : link.target_id;
+          addRow("Endpoints", `${sourceName} → ${targetName}`);
+          addRow("Link type", link.link_type === "backup" ? "Backup path" : "Primary path");
+          addRow("Capacity", `${link.capacity_mbps.toLocaleString()} Mbps`);
+          addRow("Utilization", link.utilization_pct == null ? "Unavailable" : `${link.utilization_pct.toFixed(2)}%`);
+          addRow("Status", link.status);
+          if (link.active_fault) {
+            addRow("Active fault", `${link.active_fault.fault_type} · ${Math.round(link.active_fault.severity * 100)}%`);
+            const description = document.createElement("div");
+            description.style.cssText = "border-top:1px solid #e5e3dc;padding-top:5px;color:#7f372b";
+            description.textContent = link.active_fault.description;
+            content.append(description);
+          }
+
+          popupRef.current?.remove();
+          const popup = new maplibregl.Popup({ closeButton: true, closeOnClick: true, maxWidth: "280px" });
+          popupRef.current = popup;
+          const closeOnEscape = (keyEvent: KeyboardEvent) => {
+            if (keyEvent.key === "Escape") popup.remove();
+          };
+          document.addEventListener("keydown", closeOnEscape);
+          popup.once("close", () => {
+            document.removeEventListener("keydown", closeOnEscape);
+            if (popupRef.current === popup) popupRef.current = null;
+          });
+          popup
+            .setLngLat(event.lngLat)
+            .setDOMContent(content)
+            .addTo(map);
+        });
+        map.on("mouseenter", "network-links-layer", () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseleave", "network-links-layer", () => { map.getCanvas().style.cursor = ""; });
+        linkEventsRef.current = true;
+      }
     };
 
     if (map.isStyleLoaded()) {
@@ -157,14 +266,19 @@ export default function NetworkMap({
       el.style.cursor = "pointer";
       el.title = `${node.id} (${node.node_type}) - ${node.status}`;
       el.setAttribute("aria-label", `Select ${node.node_type} ${node.id}, status ${node.status}`);
-      el.onclick = () => onSelectNode(node.id);
+      el.setAttribute("aria-pressed", String(isSelected));
+      if (node.id === rootCauseId) el.style.outline = "3px solid #c45e40";
+      el.onclick = (event) => {
+        event.stopPropagation();
+        onSelectNode(node.id);
+      };
 
       const marker = new maplibregl.Marker({ element: el })
         .setLngLat([node.lon, node.lat])
         .addTo(map);
       markersRef.current.push(marker);
     });
-  }, [nodes, links, selectedNodeId, onSelectNode]);
+  }, [nodes, links, selectedNodeId, rootCauseId, onSelectNode]);
 
   return <div ref={containerRef} className="w-full h-full min-h-[420px] border border-stone-300" />;
 }
