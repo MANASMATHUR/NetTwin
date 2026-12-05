@@ -199,6 +199,7 @@ export default function DashboardPage() {
 
   const runInvestigation = async (commitFix: boolean) => {
     setLoading(true);
+    if (!commitFix) setReport(null);
     try {
       const approval = commitFix ? report?.selected_action : null;
       if (commitFix && !approval) {
@@ -254,6 +255,7 @@ export default function DashboardPage() {
           links={links}
           selectedNodeId={selectedNodeId}
           rootCauseId={report?.hypothesis?.root_cause_id ?? null}
+          affectedNodeIds={report?.hypothesis?.affected_nodes ?? []}
           onSelectNode={setSelectedNodeId}
         />
       </div>
@@ -268,7 +270,7 @@ export default function DashboardPage() {
         </Link>
 
         <span className="hidden lg:inline text-[10px] uppercase tracking-widest text-slate-500">Bengaluru network</span>
-        <span className="hidden sm:inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-600" aria-live="polite"><i className={`status-indicator ${anomalousCount ? "is-degraded" : "is-healthy"}`} />{anomalousCount ? `${anomalousCount} affected` : "Network nominal"}</span>
+        <span className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-600" aria-live="polite"><i className={`status-indicator ${anomalousCount ? "is-degraded" : "is-healthy"}`} />{anomalousCount ? `${anomalousCount} affected` : "Network nominal"}</span>
         {report && <span className="hidden xl:inline text-[10px] font-mono text-slate-500">{report.mode} · {report.model_name}</span>}
 
         <select

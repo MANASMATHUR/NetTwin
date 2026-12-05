@@ -51,6 +51,7 @@ interface NetworkMapProps {
   links: NetLink[];
   selectedNodeId: string | null;
   rootCauseId: string | null;
+  affectedNodeIds: string[];
   onSelectNode: (nodeId: string) => void;
 }
 
@@ -67,6 +68,7 @@ export default function NetworkMap({
   links,
   selectedNodeId,
   rootCauseId,
+  affectedNodeIds,
   onSelectNode,
 }: NetworkMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -111,21 +113,26 @@ export default function NetworkMap({
 
     const updateLayers = () => {
       const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      const affectedNodeSet = new Set(affectedNodeIds);
       const lineFeatures = links
-        .filter((l) => l.active)
+        .filter((l) => l.active || l.id === rootCauseId)
         .map((l) => {
           const src = nodeMap.get(l.source_id);
           const dst = nodeMap.get(l.target_id);
           if (!src || !dst) return null;
           const isDegraded = dst.status !== "normal";
+          const isRootCause = l.id === rootCauseId;
+          const isAffectedConnection = affectedNodeSet.has(src.id) || affectedNodeSet.has(dst.id);
           return {
             type: "Feature" as const,
             properties: {
               id: l.id,
-              color: l.active_fault
+              color: isRootCause
+                ? "#8f3026"
+                : l.active_fault
                 ? "#a83224"
-                : l.id === rootCauseId
-                  ? "#c45e40"
+                : isAffectedConnection
+                  ? "#c17b18"
                   : src.id === selectedNodeId || dst.id === selectedNodeId
                     ? "#24796e"
                     : isDegraded
@@ -133,8 +140,10 @@ export default function NetworkMap({
                       : l.is_backup
                         ? "#6c8f89"
                         : "#77817a",
-              width: l.active_fault || l.id === rootCauseId
-                ? 4
+              width: isRootCause || l.active_fault
+                ? 5
+                : isAffectedConnection
+                  ? 3.4
                 : src.id === selectedNodeId || dst.id === selectedNodeId
                   ? 3.2
                   : isDegraded
@@ -267,7 +276,18 @@ export default function NetworkMap({
       el.title = `${node.id} (${node.node_type}) - ${node.status}`;
       el.setAttribute("aria-label", `Select ${node.node_type} ${node.id}, status ${node.status}`);
       el.setAttribute("aria-pressed", String(isSelected));
-      if (node.id === rootCauseId) el.style.outline = "3px solid #c45e40";
+      const isRootCause = node.id === rootCauseId;
+      const isAffected = affectedNodeIds.includes(node.id);
+      el.dataset.rootCause = String(isRootCause);
+      el.dataset.affected = String(isAffected);
+      if (isRootCause) {
+        el.style.outline = "3px solid #8f3026";
+        el.style.outlineOffset = "3px";
+        el.title = `Root cause: ${node.id} (${node.node_type}) - ${node.status}`;
+      } else if (isAffected) {
+        el.style.outline = "2px solid #d28b24";
+        el.style.outlineOffset = "2px";
+      }
       el.onclick = (event) => {
         event.stopPropagation();
         onSelectNode(node.id);
@@ -278,7 +298,7 @@ export default function NetworkMap({
         .addTo(map);
       markersRef.current.push(marker);
     });
-  }, [nodes, links, selectedNodeId, rootCauseId, onSelectNode]);
+  }, [nodes, links, selectedNodeId, rootCauseId, affectedNodeIds, onSelectNode]);
 
   return <div ref={containerRef} className="w-full h-full min-h-[420px] border border-stone-300" />;
 }
