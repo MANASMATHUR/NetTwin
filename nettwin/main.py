@@ -202,6 +202,15 @@ async def vercel_session_sync(request: Request, call_next: Callable[..., Any]) -
     return response
 
 
+@app.middleware("http")
+async def disable_api_response_caching(request: Request, call_next: Callable[..., Any]) -> Any:
+    """Simulator API responses are session state, never reusable cache entries."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return response
+
+
 def synchronized(handler: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(handler)
     def wrapper(*args: Any, **kwargs: Any) -> Any:

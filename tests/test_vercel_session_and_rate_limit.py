@@ -60,7 +60,9 @@ def test_topology_link_metadata_is_backend_derived(monkeypatch):
     client = TestClient(main.app)
 
     link_id = "LNK-CORE-01-AGG-01"
-    normal = client.get("/api/topology").json()
+    normal_response = client.get("/api/topology")
+    assert "no-store" in normal_response.headers.get("cache-control", "")
+    normal = normal_response.json()
     link = next(item for item in normal["links"] if item["id"] == link_id)
     assert link["link_type"] == "primary"
     assert link["capacity_mbps"] == 5000.0
@@ -74,8 +76,11 @@ def test_topology_link_metadata_is_backend_derived(monkeypatch):
         "severity": 0.85,
     })
     assert injected.status_code == 200
+    assert injected.json()["anomaly_count"] > 0
 
-    faulted = client.get("/api/topology").json()
+    faulted_response = client.get("/api/topology")
+    assert "no-store" in faulted_response.headers.get("cache-control", "")
+    faulted = faulted_response.json()
     link = next(item for item in faulted["links"] if item["id"] == link_id)
     assert link["status"] == "faulted"
     assert link["active_fault"]["target_id"] == link_id

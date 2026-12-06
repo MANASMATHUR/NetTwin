@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -14,9 +14,18 @@ import {
   Zap,
 } from "lucide-react";
 import NetworkMap, { NetLink, NetNode } from "../../components/NetworkMap";
+import { deriveInvestigationStatus, isApprovalPending, reportMatchesIncident } from "./investigation-status.mjs";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 const REPORT_SESSION_KEY = "nettwin:last-investigation";
+const REPORT_INCIDENT_SESSION_KEY = "nettwin:last-investigation-incident";
+const ACTIVE_INCIDENT_SESSION_KEY = "nettwin:active-incident";
+const REQUEST_STATUS_SESSION_KEY = "nettwin:request-status";
+
+type RequestPhase = "investigation" | "approval" | null;
+type RequestStatus = "RUNNING" | "APPROVAL_IN_PROGRESS" | "FAILED" | "INTERRUPTED" | "PAUSED_RATE_LIMITED";
+
+let fallbackIncidentId: string | null = null;
 
 interface KPIRecord {
   tick: number;
@@ -119,6 +128,16 @@ interface InvestigationReport {
   errors?: string[];
 }
 
+interface FaultInjectionResult {
+  fault: {
+    fault_type: string;
+    target_id: string;
+    severity: number;
+    description?: string;
+  };
+  anomaly_count: number;
+}
+
 const reportListeners = new Set<() => void>();
 
 function subscribeToReport(onChange: () => void) {
@@ -130,16 +149,95 @@ function subscribeToReport(onChange: () => void) {
 
 function getReportSnapshot() {
   try {
+    const storedIncidentId = window.sessionStorage.getItem(REPORT_INCIDENT_SESSION_KEY);
+    if (!reportMatchesIncident(storedIncidentId, getActiveIncidentId())) return null;
     return window.sessionStorage.getItem(REPORT_SESSION_KEY);
   } catch {
     return null;
   }
 }
 
-function storeReport(report: InvestigationReport | null) {
+function getActiveIncidentId() {
   try {
-    if (report) window.sessionStorage.setItem(REPORT_SESSION_KEY, JSON.stringify(report));
-    else window.sessionStorage.removeItem(REPORT_SESSION_KEY);
+    const stored = window.sessionStorage.getItem(ACTIVE_INCIDENT_SESSION_KEY);
+    if (stored) fallbackIncidentId = stored;
+  } catch {
+    // Fall back to an in-memory ID when browser storage is unavailable.
+  }
+  return fallbackIncidentId;
+}
+
+function createIncidentId() {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function getOrCreateIncidentId() {
+  const current = getActiveIncidentId();
+  if (current) return current;
+  const created = createIncidentId();
+  fallbackIncidentId = created;
+  try {
+    window.sessionStorage.setItem(ACTIVE_INCIDENT_SESSION_KEY, created);
+  } catch {
+    // Keep the in-memory ID for this page lifetime.
+  }
+  return created;
+}
+
+function beginNewIncident() {
+  const incidentId = createIncidentId();
+  fallbackIncidentId = incidentId;
+  try {
+    window.sessionStorage.setItem(ACTIVE_INCIDENT_SESSION_KEY, incidentId);
+  } catch {
+    // Keep the in-memory ID for this page lifetime.
+  }
+  storeReport(null);
+  storeRequestStatus(null, incidentId);
+  return incidentId;
+}
+
+function getRequestStatusSnapshot() {
+  try {
+    const snapshot = window.sessionStorage.getItem(REQUEST_STATUS_SESSION_KEY);
+    if (!snapshot) return null;
+    const stored = JSON.parse(snapshot) as { incidentId?: string; status?: RequestStatus };
+    if (!reportMatchesIncident(stored.incidentId ?? null, getActiveIncidentId())) return null;
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+function storeRequestStatus(status: RequestStatus | null, expectedIncidentId?: string) {
+  if (expectedIncidentId && getActiveIncidentId() !== expectedIncidentId) return;
+  try {
+    if (status) {
+      const incidentId = expectedIncidentId ?? getActiveIncidentId();
+      window.sessionStorage.setItem(REQUEST_STATUS_SESSION_KEY, JSON.stringify({ incidentId, status }));
+    } else {
+      window.sessionStorage.removeItem(REQUEST_STATUS_SESSION_KEY);
+    }
+  } catch {
+    // Storage can be unavailable in private or restricted browser contexts.
+  }
+  reportListeners.forEach((listener) => listener());
+}
+
+function storeReport(report: InvestigationReport | null, expectedIncidentId?: string) {
+  if (report && expectedIncidentId && getActiveIncidentId() !== expectedIncidentId) return;
+  try {
+    if (report) {
+      window.sessionStorage.setItem(REPORT_SESSION_KEY, JSON.stringify(report));
+      const incidentId = expectedIncidentId ?? getActiveIncidentId();
+      if (incidentId) window.sessionStorage.setItem(REPORT_INCIDENT_SESSION_KEY, incidentId);
+      else window.sessionStorage.removeItem(REPORT_INCIDENT_SESSION_KEY);
+    } else {
+      window.sessionStorage.removeItem(REPORT_SESSION_KEY);
+      window.sessionStorage.removeItem(REPORT_INCIDENT_SESSION_KEY);
+    }
   } catch {
     // Storage can be unavailable in private or restricted browser contexts.
   }
@@ -154,6 +252,7 @@ export default function DashboardPage() {
   const [baselineLat, setBaselineLat] = useState<ContextualBaseline | null>(null);
   const [baselineLoss, setBaselineLoss] = useState<ContextualBaseline | null>(null);
   const reportSnapshot = useSyncExternalStore(subscribeToReport, getReportSnapshot, () => null);
+  const requestStatusSnapshot = useSyncExternalStore(subscribeToReport, getRequestStatusSnapshot, () => null);
   const report = useMemo(() => {
     if (!reportSnapshot) return null;
     try {
@@ -165,13 +264,27 @@ export default function DashboardPage() {
       return null;
     }
   }, [reportSnapshot]);
+  const persistedRequestStatus = useMemo(() => {
+    if (!requestStatusSnapshot) return null;
+    try {
+      return (JSON.parse(requestStatusSnapshot) as { status?: RequestStatus }).status ?? null;
+    } catch {
+      return null;
+    }
+  }, [requestStatusSnapshot]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [requestPhase, setRequestPhase] = useState<RequestPhase>(null);
   const [error, setError] = useState<string | null>(null);
+  const [injectedFault, setInjectedFault] = useState<FaultInjectionResult | null>(null);
   const [selectedFault, setSelectedFault] = useState<string>("fiber");
+  const requestEpochRef = useRef(0);
+
+  const investigationStatus = deriveInvestigationStatus(report, requestPhase, persistedRequestStatus);
+  const approvalPending = isApprovalPending(report) && !persistedRequestStatus;
 
   const fetchTopology = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/topology`);
+      const res = await fetch(`${API_BASE}/api/topology`, { cache: "no-store" });
       if (!res.ok) throw new Error("Failed to fetch topology");
       const data = await res.json();
       setNodes(data.nodes);
@@ -199,7 +312,7 @@ export default function DashboardPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/topology`);
+        const res = await fetch(`${API_BASE}/api/topology`, { cache: "no-store" });
         if (!res.ok) throw new Error("Failed to fetch topology");
         const data = await res.json();
         if (!cancelled) {
@@ -239,8 +352,12 @@ export default function DashboardPage() {
   }, [selectedNodeId]);
 
   const injectSelectedFault = async () => {
+    const requestId = ++requestEpochRef.current;
+    beginNewIncident();
+    setRequestPhase(null);
     setLoading(true);
-    storeReport(null);
+    setError(null);
+    setInjectedFault(null);
     const map: Record<string, { fault_type: string; target_id: string }> = {
       fiber: { fault_type: "fiber_degradation", target_id: "LNK-CORE-01-AGG-01" },
       congestion: { fault_type: "backhaul_congestion", target_id: "AGG-03" },
@@ -248,38 +365,65 @@ export default function DashboardPage() {
     };
     const cfg = map[selectedFault] || map.fiber;
     try {
-      await fetch(`${API_BASE}/api/faults/inject`, {
+      const res = await fetch(`${API_BASE}/api/faults/inject`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...cfg, severity: 0.85 }),
       });
+      if (!res.ok) throw new Error(`Fault injection failed (${res.status})`);
+      const result = await res.json() as FaultInjectionResult;
+      if (!result?.fault || typeof result.anomaly_count !== "number") {
+        throw new Error("Fault injection returned an invalid response");
+      }
+      setInjectedFault(result);
       await fetchTopology();
       await fetchNodeKpis(selectedNodeId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Fault injection failed");
     } finally {
-      setLoading(false);
+      if (requestId === requestEpochRef.current) setLoading(false);
     }
   };
 
   const resetNetwork = async () => {
+    const requestId = ++requestEpochRef.current;
+    beginNewIncident();
+    setRequestPhase(null);
     setLoading(true);
-    storeReport(null);
+    setError(null);
+    setInjectedFault(null);
     try {
-      await fetch(`${API_BASE}/api/faults/reset`, { method: "POST" });
+      const res = await fetch(`${API_BASE}/api/faults/reset`, { method: "POST" });
+      if (!res.ok) throw new Error(`Network reset failed (${res.status})`);
       await fetchTopology();
       await fetchNodeKpis(selectedNodeId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Network reset failed");
     } finally {
-      setLoading(false);
+      if (requestId === requestEpochRef.current) setLoading(false);
     }
   };
 
   const runInvestigation = async (commitFix: boolean) => {
+    const approval = commitFix ? report?.selected_action : null;
+    if (commitFix && (!approval || !isApprovalPending(report) || persistedRequestStatus)) {
+      setError("There is no confirmed action awaiting approval");
+      return;
+    }
+
+    const requestId = ++requestEpochRef.current;
+    const incidentId = getOrCreateIncidentId();
+    const phase: RequestPhase = commitFix ? "approval" : "investigation";
     setLoading(true);
+    setRequestPhase(phase);
+    setError(null);
+    storeRequestStatus(commitFix ? "APPROVAL_IN_PROGRESS" : "RUNNING", incidentId);
     if (!commitFix) storeReport(null);
+
+    const requestIsCurrent = () =>
+      requestId === requestEpochRef.current && getActiveIncidentId() === incidentId;
+
     try {
-      const approval = commitFix ? report?.selected_action : null;
-      if (commitFix && !approval) {
-        throw new Error("There is no pending action to approve");
-      }
       const endpoint = approval ? "approve" : "investigate";
       const body =
         approval && report
@@ -291,9 +435,20 @@ export default function DashboardPage() {
         body: JSON.stringify(body),
       });
       if (!res.ok) {
-        throw new Error(`Investigation failed (${res.status})`);
+        let detail = "";
+        try {
+          const errorBody = await res.json() as { detail?: string };
+          detail = errorBody.detail ? `: ${errorBody.detail}` : "";
+        } catch {
+          // Keep the HTTP status when the error body is not JSON.
+        }
+        throw Object.assign(new Error(`Investigation failed (${res.status})${detail}`), { status: res.status });
       }
       const data: InvestigationReport = await res.json();
+      if (!data || typeof data.investigation_id !== "string" || !Array.isArray(data.tool_calls)) {
+        throw new Error("The investigation service returned an invalid report");
+      }
+      if (!requestIsCurrent()) return;
       const mergedReport = commitFix && report
         ? {
             ...data,
@@ -307,16 +462,32 @@ export default function DashboardPage() {
             ].map((call, index) => ({ ...call, step: index + 1 })),
           }
         : data;
-      storeReport(mergedReport);
+      // The agent response is complete now. Network refreshes below must not keep
+      // the investigation or approval request marked as running.
+      storeRequestStatus(null, incidentId);
+      setRequestPhase(null);
+      storeReport(mergedReport, incidentId);
       setError(null);
       if (commitFix) {
         await fetchTopology();
         await fetchNodeKpis(selectedNodeId);
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Investigation failed");
+      if (requestIsCurrent()) {
+        const status = cause instanceof TypeError || (cause instanceof Error && cause.name === "AbortError")
+          ? "INTERRUPTED"
+          : (cause as Error & { status?: number })?.status === 429
+            ? "PAUSED_RATE_LIMITED"
+            : "FAILED";
+        storeRequestStatus(status, incidentId);
+        setRequestPhase(null);
+        setError(cause instanceof Error ? cause.message : "Investigation failed");
+      }
     } finally {
-      setLoading(false);
+      if (requestIsCurrent()) {
+        setRequestPhase(null);
+        setLoading(false);
+      }
     }
   };
 
@@ -384,7 +555,7 @@ export default function DashboardPage() {
           disabled={loading}
           className="px-3.5 py-1 text-xs font-semibold bg-slate-900 text-white rounded-full hover:bg-slate-800 flex items-center gap-1.5 disabled:opacity-50"
         >
-          <Play className="w-3 h-3" /> {loading ? "Running..." : "Investigate"}
+          <Play className="w-3 h-3" /> {requestPhase === "investigation" ? "Running..." : "Investigate"}
         </button>
 
         <button
@@ -520,16 +691,27 @@ export default function DashboardPage() {
               Agent Investigation
             </span>
           </div>
-          {report && (
+          {(report || requestPhase || persistedRequestStatus) && (
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-900 text-white">
-              {report.disposition || report.state}
+              <span data-testid="investigation-status" aria-live="polite">{investigationStatus}</span>
             </span>
           )}
         </div>
 
         {!report ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-4 text-xs text-slate-500">
-            <p>Select a fault scenario above, click <strong>Inject</strong>, then click <strong>Investigate</strong> to run the Groq function-calling agent.</p>
+            {injectedFault ? (
+              <div className="w-full rounded border border-amber-200 bg-amber-50 p-3 text-left text-slate-700 space-y-2">
+                <strong className="block text-amber-900">Fault injected</strong>
+                <div>Scenario: {injectedFault.fault.fault_type.replaceAll("_", " ")}</div>
+                <div>Target: <span className="font-mono">{injectedFault.fault.target_id}</span></div>
+                <div>Severity: {Math.round(injectedFault.fault.severity * 100)}%</div>
+                <div className="font-semibold text-red-700">{injectedFault.anomaly_count} anomalous nodes detected</div>
+                <p>Click <strong>Investigate</strong> to inspect the fault and run the agent.</p>
+              </div>
+            ) : (
+              <p>Select a fault scenario above, click <strong>Inject</strong>, then click <strong>Investigate</strong> to run the Groq function-calling agent.</p>
+            )}
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
@@ -624,9 +806,9 @@ export default function DashboardPage() {
                     {report.verification.acceptance_criteria.map((criterion) => <small key={criterion}>• {criterion}</small>)}
                   </div>
                 </div>}
-                {!report.verification.verified && report.disposition !== "RESOLVED" && anomalousCount > 0 && (!report.counterfactual_assessment || report.counterfactual_assessment.feasible) && (
+                {approvalPending && (!report.counterfactual_assessment || report.counterfactual_assessment.feasible) && (
                   <div className="flex gap-2">
-                    <button onClick={() => runInvestigation(true)} disabled={loading} className="flex-1 py-2 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" /> Approve exact action</button>
+                    <button onClick={() => runInvestigation(true)} disabled={loading} className="flex-1 py-2 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center justify-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" /> {requestPhase === "approval" ? "Verifying recovery..." : "Approve exact action"}</button>
                     <button onClick={() => storeReport(null)} disabled={loading} className="px-2 py-2 text-xs border border-slate-300 text-slate-700">Return</button>
                   </div>
                 )}
