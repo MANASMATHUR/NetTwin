@@ -139,8 +139,15 @@ def _encode_session_state() -> str | None:
     }
     if pending_approvals:
         rep = next(iter(pending_approvals.values())).model_copy(deep=True)
-        # Keep cookie compact (<4 KB) by trimming verbose tool_calls in the session snapshot.
+        # Approval only needs the proposal, capacity assessment, and incident
+        # threshold. The browser already retains the full report for display;
+        # provider history and traces can otherwise push the cookie over limits.
         rep.tool_calls = []
+        rep.preserved_messages = []
+        rep.errors = []
+        rep.rate_limit_info = None
+        rep.token_usage = {}
+        rep.candidate_actions = []
         payload["pending"] = rep.model_dump()
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     encoded = base64.urlsafe_b64encode(zlib.compress(raw, level=9)).decode("ascii")

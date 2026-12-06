@@ -21,6 +21,7 @@ def _reset_app_state(monkeypatch) -> None:
 
 def test_vercel_session_replay_is_deterministic_and_idempotent(monkeypatch):
     _reset_app_state(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "")
     monkeypatch.setenv("VERCEL", "1")
     client = TestClient(main.app)
 
@@ -28,8 +29,17 @@ def test_vercel_session_replay_is_deterministic_and_idempotent(monkeypatch):
     assert inj.status_code == 200
     assert inj.json()["anomaly_count"] == 8
 
+    original_investigate = main.agent.investigate
+
+    def investigate_with_large_provider_history(*args, **kwargs):
+        report = original_investigate(*args, **kwargs)
+        report.preserved_messages = [{"role": "assistant", "content": "x" * 6000}]
+        return report
+
+    monkeypatch.setattr(main.agent, "investigate", investigate_with_large_provider_history)
     inv = client.post("/api/agent/investigate", json={"commit_fix": False})
     assert inv.status_code == 200
+    assert "nettwin_session=" in inv.headers.get("set-cookie", "")
     report = inv.json()
     assert report["selected_action"] is not None
 
