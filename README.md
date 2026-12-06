@@ -28,7 +28,7 @@ Traditional telecom monitoring systems flag individual KPI deviations independen
 9. [Agent State Machine & Disposition Separation (Diagram 7)](#7-agent-state-machine--disposition-separation)
 10. [Counterfactual Remediation & Human Approval (Diagram 8)](#8-counterfactual-remediation--human-approval-boundary)
 11. [Groq 429 Rate-Limit & Token-Budget Recovery (Diagram 9)](#9-groq-429-rate-limit--token-budget-recovery)
-12. [Held-Out Evaluation Pipeline (Diagram 10)](#10-held-out-evaluation-pipeline)
+12. [Regression Evaluation Pipeline (Diagram 10)](#10-regression-evaluation-pipeline)
 13. [Live Demonstration (Single Synthetic Scenario)](#live-demonstration-single-synthetic-scenario)
 14. [Evaluation Results](#evaluation-results)
 15. [Technology Stack & Repository Structure](#technology-stack--repository-structure)
@@ -280,16 +280,16 @@ flowchart TD
 
 ---
 
-## 10. Held-Out Evaluation Pipeline
+## 10. Regression Evaluation Pipeline
 
 ```mermaid
 flowchart LR
-    S["12 Unseen Fault Scenarios\n(Seeds 101..112)"] --> I["Inject Fault\n(Ground Truth Hidden)"]
+    S["12 Fixed Regression Scenarios\n(Seeds 101..112)"] --> I["Inject Fault\n(Ground Truth Hidden)"]
     I --> A["Run NetTwinAgent\n(commit_fix=True)"]
     A --> M["Compare Prediction vs.\nGround-Truth FaultEvent"]
     M --> O["Metrics Output\n(evaluate.py & GET /api/evaluation)"]
     O --> M1["Top-1 RCA Accuracy: 100.0%"]
-    O --> M2["Mean active anomalies: 5.58"]
+    O --> M2["Mean active anomalies per scenario: 5.58"]
     O --> M3["Sustained intervention success: 100.0% (regression check)"]
     O --> M4["Latency recovery among verified cases: 61.0%"]
 ```
@@ -298,24 +298,39 @@ flowchart LR
 
 ## Live Demonstration
 
-The UI supports a synthetic fault injection, investigation evidence and tool trace, counterfactual estimate, explicit action approval, and a five-observation recovery result. Do not present a run as resolved unless the API returns `RESOLVED` after all verification criteria pass.
+The UI supports a synthetic fault injection, investigation evidence and tool trace, counterfactual estimate, explicit action approval, and a five-observation recovery result. Do not present a run as resolved unless the API returns `RESOLVED` after all verification criteria pass. The following is one production demonstration, separate from the regression benchmark:
+
+- **Deployment commit:** `63e57d3200dbb59dc725fc7b3bb677f9ff08a8fb`
+- **Agent mode/model:** `GROQ_LLM` / `openai/gpt-oss-20b`
+- **Scenario and RCA:** Fiber degradation on `LNK-CORE-01-AGG-01`; 8 anomalous nodes; root cause matched the injected link using correlated downstream evidence.
+- **Capacity assessment:** The 5,000 Mbps backup link received 965.54 Mbps projected load (19.31% utilization), leaving 4,034.46 Mbps. The assessment was `FEASIBLE` with no secondary impacts.
+- **Approval and recovery:** The exact proposed action `ACT-LLM` was approved. Five fresh observations passed, resulting in `RESOLVED`; average latency recovery was 91.9% and maximum observed backup utilization was 26.1%.
+
+| Tick | Latency | Packet loss | Anomalies | Throughput recovery | Backup utilization |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 2016 | 9.50 ms | 0.064% | 0 | 100% | 25.58% |
+| 2017 | 9.84 ms | 0.057% | 0 | 100% | 25.07% |
+| 2018 | 9.34 ms | 0.072% | 0 | 100% | 26.10% |
+| 2019 | 9.68 ms | 0.064% | 0 | 100% | 26.07% |
+| 2020 | 9.12 ms | 0.076% | 0 | 100% | 25.45% |
 
 ---
 
 ## Evaluation Results
 
-`backend/evaluate.py` evaluates the deterministic pipeline against **12 unseen synthetic fault scenarios** (seeds `101–112`) spanning `fiber_degradation`, `backhaul_congestion`, and `equipment_fault`. Ground-truth fault labels are kept separate from the agent's inputs.
+NetTwin was evaluated on a regression benchmark of synthetic telecom fault scenarios. The benchmark achieved 100% Top-1 root-cause accuracy and 100% sustained intervention success across the evaluated scenarios. These results are specific to the tested scenarios and are not an independent holdout evaluation or evidence of real-world telecom accuracy.
+
+`backend/evaluate.py` evaluates 12 fixed synthetic single-fault scenarios (seeds `101–112`) spanning `fiber_degradation`, `backhaul_congestion`, and `equipment_fault`. Ground-truth fault labels are kept separate from the agent's inputs.
 
 | Metric | Measured Result |
 | :--- | :--- |
 | **Scenarios Evaluated** | `12` |
 | **Top-1 RCA Accuracy** | `100.0%` |
 | **Sustained Intervention Success Rate** | `100.0%` (12/12; regression check only) |
-| **Mean Active Anomalies at Investigation** | `5.58` (not an alarm compression ratio) |
+| **Mean Active Anomalies per Scenario** | `5.58` |
 | **Latency Recovery Among Verified Cases** | `61.0%` (12 cases) |
-| **Average Investigation Time** | `694.82 ms` (timing varies by run) |
 
-> **Scope Caveat:** These are 12 fixed synthetic single-fault scenarios, and this set was inspected during recovery-rule debugging; the latest rate is a regression check rather than an untouched holdout. The suite does not measure raw-alert compression or establish real-world reliability; simultaneous faults, ambiguous cases, missing telemetry, and broad noise variation remain untested.
+This fixed scenario set was inspected during recovery-rule debugging. The suite does not measure raw-alert compression or establish real-world reliability; simultaneous faults, ambiguous cases, missing telemetry, and broad noise variation remain untested.
 
 Reproduce locally (outputs JSON to stdout; also served at `GET /api/evaluation`):
 
@@ -337,7 +352,7 @@ cd backend
 AI Agent Hackathon/
 ├── .env.example                 # Environment variable template (GROQ_API_KEY, GROQ_MODEL)
 ├── ARCHITECTURE.md              # System pipeline overview
-├── EVALUATION.md                # Held-out benchmark summary
+├── EVALUATION.md                # Synthetic regression benchmark and separate live run
 ├── THIRD_PARTY_NOTICES.md       # Attribution for third-party libraries and APIs
 ├── render.yaml                  # Render deployment spec for FastAPI backend
 ├── backend/
